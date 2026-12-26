@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+cd "$(dirname "$0")"
+
+pause_before_exit() {
+    echo ""
+    echo "============================================================"
+    read -p "Press [Enter] to close this window..."
+}
+trap pause_before_exit EXIT
+
+rm -f boot.bin hypervisor.img bootloader.lst qemu_debug.log qemu_clean.log serial.log errors_report.txt
+
+echo "[1/3] Compiling your Bootloader-AMD.asm (512B MBR)..."
+./NASM/nasm.exe -f bin Bootloader-AMD.asm -o boot.bin -l bootloader.lst
+if [ $? -ne 0 ]; then
+    echo "[ERROR] Bootloader NASM compilation failed!"
+    exit 1
+fi
+
+BOOT_SIZE=$(wc -c < boot.bin | tr -d ' ')
+if [ "$BOOT_SIZE" -ne 512 ]; then
+    echo "[ERROR] boot.bin is $BOOT_SIZE bytes (must be exactly 512 bytes)!"
+    exit 1
+fi
+
+echo "[2/3] Creating 1.44MB Boot Image..."
+dd if=/dev/zero of=hypervisor.img bs=1024 count=1440 status=none
+dd if=boot.bin of=hypervisor.img conv=notrunc status=none
+
+echo "[3/3] Running QEMU & Capturing 64-Bit Verification (4s)..."
+timeout --foreground 4s ./qemu/qemu-system-x86_64.exe \
+    -machine pc \
+    -cpu EPYC,+svm \
+    -smp 1 \
+    -m 3G \
+    -drive format=raw,file=hypervisor.img \
+    -serial file:serial.log \
+    -display none \
+    -no-reboot \
+    -d int,cpu_reset,guest_errors \
+    -D qemu_debug.log || true
+
+# Clean null bytes from log
+tr -d '\000' < qemu_debug.log > qemu_clean.log 2>/dev/null || cp qemu_debug.log qemu_clean.log
+
+SERIAL_OUT=$(tr -d '\0\r\n' < serial.log 2>/dev/null)
+HAS_CRASH=$(grep -a -E "check_exception|Triple fault" qemu_clean.log | tail -n 1)
+
+if [ -n "$HAS_CRASH" ]; then
+    LAST_EXC_LINE=$(grep -a -E "check_exception|v=[0-9a-fA-F]{2}" qemu_clean.log | grep -a -E "IP=[0-9a-fA-F]+:[0-9a-fA-F]+" | tail -n 1)
+    CRASH_CS=$(echo "$LAST_EXC_LINE" | grep -aoE "IP=[0-9a-fA-F]+:[0-9a-fA-F]+" | cut -d'=' -f2 | cut -d':' -f1)
+    CRASH_IP=$(echo "$LAST_EXC_LINE" | grep -aoE "IP=[0-9a-fA-F]+:[0-9a-fA-F]+" | cut -d':' -f2)
+else
+    CRASH_CS=$(grep -a -E "^[[:space:]]*CS =" qemu_clean.log | tail -n 1 | awk '{print $3}')
+    CRASH_IP=$(grep -aoE "(RIP|EIP)=[0-9a-fA-F]+" qemu_clean.log | tail -n 1 | cut -d'=' -f2)
+fi
+
+LAST_CR0=$(grep -aoE "CR0=[0-9a-fA-F]+" qemu_clean.log | tail -n 1 | cut -d'=' -f2)
+LAST_CR3=$(grep -aoE "CR3=[0-9a-fA-F]+" qemu_clean.log | tail -n 1 | cut -d'=' -f2)
+LAST_CR4=$(grep -aoE "CR4=[0-9a-fA-F]+" qemu_clean.log | tail -n 1 | cut -d'=' -f2)
+LAST_EFER=$(grep -aoE "EFER=[0-9a-fA-F]+" qemu_clean.log | tail -n 1 | cut -d'=' -f2)
+
+{
+    echo "============================================================"
+    echo " 64-BIT LONG MODE HARDWARE VERIFICATION REPORT"
+    echo "============================================================"
+    if [ "$SERIAL_OUT" = "64 MODE" ]; then
+        echo "RESULT          : SUCCESS! CPU EXECUTED 64-BIT LONG MODE!"
+        echo "SERIAL PROOF    : \"$SERIAL_OUT\" (Decoded from 64-bit R8/R8B)"
+    elif [ -n "$SERIAL_OUT" ]; then
+        echo "RESULT          : SERIAL OUTPUT RECEIVED"
+        echo "SERIAL PROOF    : \"$SERIAL_OUT\""
+    else
+        echo "RESULT          : NO SERIAL OUTPUT RECEIVED"
+    fi
+
+    if [ -n "$HAS_CRASH" ]; then
+        echo "CPU EXCEPTIONS  : CRASHED -> $HAS_CRASH"
+    else
+        echo "CPU EXCEPTIONS  : ZERO (Clean Execution)"
+    fi
+
+    echo "Last CS:RIP     : 0x${CRASH_CS:-????}:0x${CRASH_IP:-????????????????}"
+    echo "Control Regs    : CR0=0x${LAST_CR0:-????????} | CR3=0x${LAST_CR3:-????????} | CR4=0x${LAST_CR4:-????????}"
+    echo "EFER MSR        : 0x${LAST_EFER:-????????????????}"
+    echo ""
+    echo "--- [1] BOOTLOADER LISTING AROUND CRASH / TRANSITION ---"
+    cat bootloader.lst
+    echo ""
+    echo "--- [2] EXCEPTION & TRIPLE FAULT TRACE ---"
+    grep -a -E "check_exception|v=[0-9a-fA-F]{2}|Triple fault" qemu_clean.log | tail -n 15 || echo "No exceptions."
+    echo ""
+    echo "--- [3] LAST 25 LINES OF CLEAN CPU LOG ---"
+    tail -n 25 qemu_clean.log
+} > errors_report.txt
+
+rm -f qemu_clean.log
+cat errors_report.txt
