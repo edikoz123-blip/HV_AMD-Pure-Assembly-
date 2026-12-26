@@ -1,5 +1,6 @@
 [bits 16]
 [org 0x7C00]
+; *You can use it only if you using BIOS and not UEFI to boot 
 
 ;=============================================================================
 ;     Bare-Metal 3-Stage Bootloader - Designed by The Ghost In The Matrix
