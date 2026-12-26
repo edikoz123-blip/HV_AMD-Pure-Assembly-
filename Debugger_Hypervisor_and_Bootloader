@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+cd "$(dirname "$0")"
+
+pause_before_exit() {
+    echo ""
+    echo "============================================================"
+    read -p "Press [Enter] to close this window..."
+}
+trap pause_before_exit EXIT
+
+rm -f boot.bin hv_core.bin hypervisor.bin hypervisor.img bootloader.lst hypervisor.lst qemu_debug.log qemu_clean.log serial.log monitor_out.txt monitor_cmds.txt errors_report.txt
+
+echo "[1/4] Compiling Bootloader-AMD.asm (512B MBR)..."
+./NASM/nasm.exe -f bin Bootloader-AMD.asm -o boot.bin -l bootloader.lst
+if [ $? -ne 0 ]; then
+    echo "[ERROR] Bootloader NASM compilation failed!"
+    exit 1
+fi
+
+BOOT_SIZE=$(wc -c < boot.bin | tr -d ' ')
+if [ "$BOOT_SIZE" -ne 512 ]; then
+    echo "[ERROR] boot.bin is $BOOT_SIZE bytes (must be exactly 512 bytes)!"
+    exit 1
+fi
+
+echo "[2/4] Compiling Hypervisor-AMD-Full.asm (Loaded at 0x112000)..."
+./NASM/nasm.exe -f bin Hypervisor-AMD-Full.asm -o hv_core.bin -l hypervisor.lst
+if [ $? -ne 0 ]; then
+    echo "[ERROR] Hypervisor NASM compilation failed!"
+    exit 1
+fi
+
+cat boot.bin hv_core.bin > hypervisor.bin
+
+echo "[3/4] Creating 10MB IDE Hard Disk Image (Enables LBA INT 13h AH=42h)..."
+dd if=/dev/zero of=hypervisor.img bs=1M count=10 status=none
+dd if=hypervisor.bin of=hypervisor.img conv=notrunc status=none
+
+echo "[4/4] Running QEMU with Full Instruction Trace, Telemetry & Direct Monitor..."
+cat << 'EOF' > monitor_cmds.txt
+info registers
+xp /8gx 0x4000
+xp /16gx 0x100000
+xp /16gx 0x100070
+xp /16gx 0x100400
+xp /8gx 0x100570
+xp /8gx 0x10f000
+xp /8gx 0x130000
+xp /4gx 0x200000
+quit
+EOF
+
+(
+    sleep 1.2
+    cat monitor_cmds.txt
+    sleep 0.5
+) | ./qemu/qemu-system-x86_64.exe \
+    -machine pc \
+    -cpu EPYC,+svm \
+    -smp 1 \
+    -m 3G \
+    -boot order=c \
+    -drive file=hypervisor.img,format=raw,if=ide,index=0,media=disk \
+    -serial file:serial.log \
+    -monitor stdio \
+    -display none \
+    -net none \
+    -no-reboot \
+    -d int,cpu_reset,guest_errors,in_asm \
+    -D qemu_debug.log > monitor_raw.txt 2>/dev/null || true
+
+# Clean ANSI escape codes & CR bytes from QEMU stdio monitor output
+sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' monitor_raw.txt | tr -d '\r\000' > monitor_out.txt 2>/dev/null || true
+rm -f monitor_raw.txt monitor_cmds.txt
+
+# Clean null bytes so grep never treats qemu_debug.log as binary
+tr -d '\000' < qemu_debug.log > qemu_clean.log 2>/dev/null || cp qemu_debug.log qemu_clean.log
+
+# ============================================================================
+# TELEMETRY ANALYSIS & REPORT GENERATION
+# ============================================================================
+
+SERIAL_OUT=$(tr -d '\0\r\n' < serial.log 2>/dev/null)
+FIRST_EXC_LINE=$(grep -a -E "^[[:space:]]*0: v=[0-9a-fA-F]{2}" qemu_clean.log | head -n 1)
+HAS_CRASH=$(grep -a -E "check_exception|Triple fault" qemu_clean.log | tail -n 1)
+
+if [ -n "$FIRST_EXC_LINE" ]; then
+    RUN_STATUS="CRASHED (First Exception Caught!)"
+    EXC_VEC=$(echo "$FIRST_EXC_LINE" | grep -aoE "v=[0-9a-fA-F]{2}" | cut -d'=' -f2)
+    EXC_ERR=$(echo "$FIRST_EXC_LINE" | grep -aoE "e=[0-9a-fA-F]{4}" | cut -d'=' -f2)
+    CRASH_CS=$(echo "$FIRST_EXC_LINE" | grep -aoE "IP=[0-9a-fA-F]+:[0-9a-fA-F]+" | cut -d'=' -f2 | cut -d':' -f1)
+    CRASH_IP=$(echo "$FIRST_EXC_LINE" | grep -aoE "IP=[0-9a-fA-F]+:[0-9a-fA-F]+" | cut -d':' -f2)
+    REG_SOURCE="qemu_clean.log"
+elif [ -n "$HAS_CRASH" ]; then
+    RUN_STATUS="CRASHED ($HAS_CRASH)"
+    LAST_EXC_LINE=$(grep -a -E "IP=[0-9a-fA-F]+:[0-9a-fA-F]+" qemu_clean.log | tail -n 1)
+    CRASH_CS=$(echo "$LAST_EXC_LINE" | grep -aoE "IP=[0-9a-fA-F]+:[0-9a-fA-F]+" | cut -d'=' -f2 | cut -d':' -f1)
+    CRASH_IP=$(echo "$LAST_EXC_LINE" | grep -aoE "IP=[0-9a-fA-F]+:[0-9a-fA-F]+" | cut -d':' -f2)
+    REG_SOURCE="qemu_clean.log"
+else
+    RUN_STATUS="RUNNING / ALIVE (No Triple Fault! Captured Live Snapshot)"
+    if grep -q "RIP=" monitor_out.txt 2>/dev/null; then
+        REG_SOURCE="monitor_out.txt"
+        CRASH_CS=$(grep -a -E "CS =" monitor_out.txt | tail -n 1 | awk '{print $3}')
+        CRASH_IP=$(grep -aoE "RIP=[0-9a-fA-F]+" monitor_out.txt | tail -n 1 | cut -d'=' -f2)
+    else
+        REG_SOURCE="qemu_clean.log"
+        CRASH_CS="0018"
+        CRASH_IP=$(grep -aoE "^0x[0-9a-fA-F]+:" qemu_clean.log | tail -n 1 | tr -d ':' | sed 's/^0x//')
+    fi
+fi
+
+# Decode Exception Vector
+EXC_DESC="None"
+case "${EXC_VEC,,}" in
+    "00") EXC_DESC="#DE (Divide Error)" ;;
+    "06") EXC_DESC="#UD (Invalid / Undefined Opcode - Check instruction encoding or jumps into data!)" ;;
+    "08") EXC_DESC="#DF (Double Fault)" ;;
+    "0a") EXC_DESC="#TS (Invalid TSS)" ;;
+    "0b") EXC_DESC="#NP (Segment Not Present)" ;;
+    "0c") EXC_DESC="#SS (Stack Segment Fault)" ;;
+    "0d") EXC_DESC="#GP (General Protection Fault - Error Code: 0x$EXC_ERR)" ;;
+    "0e") EXC_DESC="#PF (Page Fault - Check CR2 address!)" ;;
+    "12") EXC_DESC="#MC (Machine Check)" ;;
+    *)    [ -n "$EXC_VEC" ] && EXC_DESC="Vector 0x$EXC_VEC (Error Code: 0x$EXC_ERR)" ;;
+esac
+
+LAST_CR0=$(grep -aoE "CR0=[0-9a-fA-F]+" "$REG_SOURCE" | tail -n 1 | cut -d'=' -f2)
+LAST_CR2=$(grep -aoE "CR2=[0-9a-fA-F]+" "$REG_SOURCE" | tail -n 1 | cut -d'=' -f2)
+LAST_CR3=$(grep -aoE "CR3=[0-9a-fA-F]+" "$REG_SOURCE" | tail -n 1 | cut -d'=' -f2)
+LAST_CR4=$(grep -aoE "CR4=[0-9a-fA-F]+" "$REG_SOURCE" | tail -n 1 | cut -d'=' -f2)
+LAST_EFER=$(grep -aoE "EFER=[0-9a-fA-F]+" "$REG_SOURCE" | tail -n 1 | cut -d'=' -f2)
+
+# Decode CPU Mode
+CR0_DEC=$((16#${LAST_CR0:-0}))
+EFER_DEC=$((16#${LAST_EFER:-0}))
+CS_DEC=$((16#${CRASH_CS:-0}))
+
+if [ $((EFER_DEC & 0x400)) -ne 0 ] && [ "$CS_DEC" -eq $((16#18)) ]; then
+    CPU_MODE="64-BIT LONG MODE (Paging=ON, LMA=1, CS=0x18)"
+elif [ $((EFER_DEC & 0x400)) -ne 0 ]; then
+    CPU_MODE="64-BIT COMPATIBILITY MODE (LMA=1, CS=0x$CRASH_CS)"
+elif [ $((CR0_DEC & 1)) -ne 0 ]; then
+    CPU_MODE="32-BIT PROTECTED MODE (Paging=$(( (CR0_DEC >> 31) & 1 )), CS=0x$CRASH_CS)"
+elif [ "$((16#${CRASH_IP:-0}))" -ge $((16#100000)) ]; then
+    CPU_MODE="64-BIT LONG MODE (Verified via >1MB RIP)"
+else
+    CPU_MODE="16-BIT REAL MODE (CS=0x$CRASH_CS)"
+fi
+
+# Decode EFER Flags
+EFER_FLAGS=""
+[ $((EFER_DEC & 0x100)) -ne 0 ] && EFER_FLAGS="$EFER_FLAGS LME"
+[ $((EFER_DEC & 0x400)) -ne 0 ] && EFER_FLAGS="$EFER_FLAGS LMA"
+[ $((EFER_DEC & 0x800)) -ne 0 ] && EFER_FLAGS="$EFER_FLAGS NXE"
+[ $((EFER_DEC & 0x1000)) -ne 0 ] && EFER_FLAGS="$EFER_FLAGS SVME"
+
+# Match exact ASM source line using binary-relative offset (New 1MB+ Memory Map)
+RIP_DEC=$((16#${CRASH_IP:-0}))
+RIP_HEX_8=$(printf "%08X" "$RIP_DEC")
+
+if [ "$RIP_DEC" -ge $((16#200000)) ]; then
+    STAGE_NAME="GUEST ISOLATED SPACE (PA >= 0x200000)"
+    TARGET_LST=""
+    TARGET_BIN=""
+    BIN_OFF_DEC=$((RIP_DEC - 16#200000))
+elif [ "$RIP_DEC" -ge $((16#112000)) ]; then
+    STAGE_NAME="HYPERVISOR CORE (hv_core.bin @ 0x112000)"
+    TARGET_LST="hypervisor.lst"
+    TARGET_BIN="hv_core.bin"
+    BIN_OFF_DEC=$((RIP_DEC - 16#112000))
+elif [ "$RIP_DEC" -ge $((16#7C00)) ] && [ "$RIP_DEC" -lt $((16#7E00)) ]; then
+    STAGE_NAME="BOOTLOADER (boot.bin @ 0x7C00)"
+    TARGET_LST="bootloader.lst"
+    TARGET_BIN="boot.bin"
+    BIN_OFF_DEC=$((RIP_DEC - 16#7C00))
+else
+    STAGE_NAME="BIOS / SMM / LOW MEMORY"
+    TARGET_LST=""
+    TARGET_BIN=""
+    BIN_OFF_DEC=0
+fi
+
+BIN_OFF_8=$(printf "%08X" "$BIN_OFF_DEC")
+
+{
+    echo "============================================================"
+    echo " DEEP HYPERVISOR TELEMETRY & X-RAY DIAGNOSTIC REPORT"
+    echo "============================================================"
+    echo "Execution Status: $RUN_STATUS"
+    echo "Root Exception  : $EXC_DESC"
+    echo "CPU Mode        : $CPU_MODE"
+    echo "Active Stage    : $STAGE_NAME"
+    echo "Current CS:RIP  : 0x${CRASH_CS:-????}:0x${CRASH_IP:-????????????????} (Bin Offset: 0x$BIN_OFF_8)"
+    echo "Control Regs    : CR0=0x${LAST_CR0:-????????} | CR2=0x${LAST_CR2:-????????} | CR3=0x${LAST_CR3:-????????} | CR4=0x${LAST_CR4:-????????}"
+    echo "EFER MSR        : 0x${LAST_EFER:-????????????????} [$EFER_FLAGS ]"
+    echo "Binary Sizes    : boot.bin=512B | hv_core.bin=$(wc -c < hv_core.bin | tr -d ' ')B"
+    echo ""
+
+    echo "--- [1] SERIAL PORT OUTPUT (COM1 0x3F8) ---"
+    if [ -n "$SERIAL_OUT" ]; then
+        echo "$SERIAL_OUT"
+    else
+        echo "(No bytes written to COM1 0x3F8)"
+    fi
+    echo ""
+
+    echo "--- [2] EXCEPTION & HARDWARE EVENT LOG ---"
+    grep -a -E "check_exception|v=[0-9a-fA-F]{2}|Triple fault|SVM|VMEXIT" qemu_clean.log | tail -n 20 || echo "Clean execution - Zero CPU exceptions!"
+    echo ""
+
+    echo "--- [3] EXACT ASM SOURCE AROUND CRASH ($TARGET_LST @ Offset 0x$BIN_OFF_8) ---"
+    if [ -n "$TARGET_LST" ] && [ -f "$TARGET_LST" ]; then
+        START_OFF=$(( BIN_OFF_DEC > 16 ? BIN_OFF_DEC - 16 : 0 ))
+        END_OFF=$(( BIN_OFF_DEC + 16 ))
+        REGEX_OFFS=""
+        for (( off=START_OFF; off<=END_OFF; off++ )); do
+            H=$(printf "%08X" "$off")
+            REGEX_OFFS="${REGEX_OFFS:+$REGEX_OFFS|}$H"
+        done
+        grep -i -E "^[[:space:]]*[0-9]+[[:space:]]+($REGEX_OFFS)[[:space:]]" "$TARGET_LST" | head -n 25 || \
+        echo "Offset 0x$BIN_OFF_8 not matched in $TARGET_LST (may be inside a macro or included file)."
+    else
+        echo "No listing file mapped for RIP 0x$RIP_HEX_8."
+    fi
+    echo ""
+
+    echo "--- [4] LAST EXECUTED INSTRUCTIONS (QEMU IN_ASM) ---"
+    CRASH_TRACE=$(grep -a -B 35 -E "check_exception|Triple fault" qemu_clean.log | grep -a -E "^0x[0-9a-fA-F]+:" | tail -n 22)
+    if [ -n "$CRASH_TRACE" ]; then
+        echo "$CRASH_TRACE"
+    else
+        grep -a -E "^0x[0-9a-fA-F]+:" qemu_clean.log | tail -n 22 || echo "No instruction trace captured."
+    fi
+    echo ""
+
+    echo "--- [5] LIVE MEMORY SNAPSHOT: VMCB, NPT & GUEST ---"
+    if [ -s monitor_out.txt ]; then
+        grep -a -E "^000000000000|^000000000010|^000000000013|^000000000020" monitor_out.txt || echo "No memory dump lines parsed."
+    else
+        echo "(Monitor snapshot unavailable - QEMU exited before snapshot)"
+    fi
+    echo ""
+
+    echo "--- [6] FULL CPU REGISTER DUMP ---"
+if [ -s monitor_out.txt ] && grep -q "RAX=" monitor_out.txt; then
+grep -a -E "(RAX|RBX|RCX|RDX|RSI|RDI|RBP|RSP|R8 |R10|R12|R14|RIP|RFL|ES |CS |SS |DS |FS |GS |GDT|IDT|CR0|DR0|DR6|EFER)" monitor_out.txt
+else
+grep -a -B 2 -A 24 "0: v=" qemu_clean.log | tail -n 26 || tail -n 26 qemu_clean.log
+fi
+} > errors_report.txt
+rm -f qemu_clean.log
+cat errors_report.txt
