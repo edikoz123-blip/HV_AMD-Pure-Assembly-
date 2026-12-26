@@ -1,4 +1,5 @@
 [bits 64]
+[org 0x00010000]
 
 ; ============================================================================
 ; Modular Physical Memory Map (Base + Relative Offsets)
@@ -16,58 +17,104 @@ SIZE_2MB                        equ 0x00200000
 SIZE_1GB                        equ 0x40000000
 
 ; ============================================================================
-; REGION A: Host Paging & Hypervisor Core (Base = 0x00004000 - 0x0001FFFF)
+; Modular Physical Memory Map - Hermetic Architecture (Above 1MB)
+; Rule: Minimum 2 Guard Pages (8KB / 0x2000) between EVERY structure
+;       NPT placed LAST before Guest space for unlimited table expansion
 ; ============================================================================
-HV_REGION_BASE                  equ 0x00004000  ; Anchor for the entire Hypervisor (RBX)
-; Relative Offsets inside HV_REGION_BASE
-OFF_HOST_PML4                   equ 0x00000000  ; +0KB   (4KB: 0x04000 - 0x04FFF)
-OFF_HOST_PDPT                   equ 0x00001000  ; +4KB   (4KB: 0x05000 - 0x05FFF)
-OFF_HOST_PD                     equ 0x00002000  ; +8KB   (4KB: 0x06000 - 0x06FFF)
-OFF_HV_GUARD_0                  equ 0x00003000  ; +12KB  (4KB: 0x07000 - 0x07FFF Guard Page)
-OFF_VMCB                        equ 0x00004000  ; +16KB  (4KB: 0x08000 - 0x08FFF)
-OFF_HSAVE                       equ 0x00005000  ; +20KB  (4KB: 0x09000 - 0x09FFF)
-OFF_MSRPM                       equ 0x00006000  ; +24KB  (8KB: 0x0A000 - 0x0BFFF)
-OFF_IOPM                        equ 0x00008000  ; +32KB  (12KB: 0x0C000 - 0x0EFFF)
-OFF_HV_FREE                     equ 0x0000B000  ; +44KB  (4KB: 0x0F000 - 0x0FFFF Guest GPR Context)
-OFF_HV_CODE                     equ 0x0000C000  ; +48KB  (64KB: 0x10000 - 0x1FFFF Hypervisor Code)
-; Resolved Physical Addresses (Automatic calculation from HV_REGION_BASE)
-MEM_HOST_PML4                   equ (HV_REGION_BASE + OFF_HOST_PML4)    ; 0x04000
-MEM_HOST_PDPT                   equ (HV_REGION_BASE + OFF_HOST_PDPT)    ; 0x05000
-MEM_HOST_PD                     equ (HV_REGION_BASE + OFF_HOST_PD)      ; 0x06000
-MEM_VMCB                        equ (HV_REGION_BASE + OFF_VMCB)         ; 0x08000
-MEM_HSAVE                       equ (HV_REGION_BASE + OFF_HSAVE)        ; 0x09000
-MEM_MSRPM                       equ (HV_REGION_BASE + OFF_MSRPM)        ; 0x0A000
-MEM_IOPM                        equ (HV_REGION_BASE + OFF_IOPM)         ; 0x0C000
-MEM_HV_FREE                     equ (HV_REGION_BASE + OFF_HV_FREE)      ; 0x0F000
-MEM_HV_CODE                     equ (HV_REGION_BASE + OFF_HV_CODE)      ; 0x10000
+
+; ----------------------------------------------------------------------------
+; 0. Standard Block Sizes
+; ----------------------------------------------------------------------------
+SIZE_4KB                        equ 0x00001000
+SIZE_8KB                        equ 0x00002000  ; 2 Pages (Minimum Guard Gap)
+SIZE_12KB                       equ 0x00003000
+SIZE_16KB                       equ 0x00004000
+SIZE_24KB                       equ 0x00006000
+SIZE_64KB                       equ 0x00010000
+SIZE_2MB                        equ 0x00200000
+SIZE_1GB                        equ 0x40000000
+SIZE_3GB                        equ 0xC0000000
 
 ; ============================================================================
-; REGION B: Guest Nested Page Tables - NPT (Base = 0x00020000 - 0x0002FFFF)
+; REGION A: Bootloader Temporary Host Paging (0x00004000 - 0x00006FFF)
 ; ============================================================================
-NPT_REGION_BASE                 equ 0x00020000  ; Anchor for NPT Tables
-; Relative Offsets inside NPT_REGION_BASE
-OFF_NPT_PML4                    equ 0x00000000  ; +0KB   (4KB: 0x20000 - 0x20FFF)
-OFF_NPT_PDPT                    equ 0x00001000  ; +4KB   (4KB: 0x21000 - 0x21FFF)
-OFF_NPT_PD                      equ 0x00002000  ; +8KB   (4KB: 0x22000 - 0x22FFF)
-OFF_NPT_PT                      equ 0x00003000  ; +12KB  (4KB: 0x23000 - 0x23FFF)
-; (0x24000 - 0x2FFFF: 48KB Reserved for future NPT expansion)
-; Resolved Physical Addresses (Automatic calculation from NPT_REGION_BASE)
-MEM_NPT_PML4                    equ (NPT_REGION_BASE + OFF_NPT_PML4)    ; 0x20000
-MEM_NPT_PDPT                    equ (NPT_REGION_BASE + OFF_NPT_PDPT)    ; 0x21000
-MEM_NPT_PD                      equ (NPT_REGION_BASE + OFF_NPT_PD)      ; 0x22000
-MEM_NPT_PT                      equ (NPT_REGION_BASE + OFF_NPT_PT)      ; 0x23000
+MEM_HOST_PML4                   equ 0x00004000  ; 4KB: 0x04000 - 0x04FFF
+MEM_HOST_PDPT                   equ 0x00005000  ; 4KB: 0x05000 - 0x05FFF
+MEM_HOST_PD                     equ 0x00006000  ; 4KB: 0x06000 - 0x06FFF (Maps 0-4GB 1:1)
 
 ; ============================================================================
-; REGION C: Guest Isolated Physical Space (Base = 0x00030000 - 0x3FFFFFFF)
+; REGION B: Hypervisor Core & SVM Structures (Base = 0x00100000 - 0x0012FFFF)
+; Every structure is separated by at least 2 empty Guard Pages (0x2000)
 ; ============================================================================
-GUEST_REGION_BASE               equ 0x00030000  ; First Guest-accessible Physical Frame
-; Relative Offsets inside GUEST_REGION_BASE
-OFF_GUEST_CODE                  equ 0x00000000  ; +0KB   (0x30000: Guest Entry Point)
-OFF_GUEST_DATA                  equ 0x00010000  ; +64KB  (0x40000: Guest Data / GDT / IDT / Stack)
-; Resolved Physical Addresses
-MEM_GUEST_CODE                  equ (GUEST_REGION_BASE + OFF_GUEST_CODE) ; 0x30000
-MEM_GUEST_DATA                  equ (GUEST_REGION_BASE + OFF_GUEST_DATA) ; 0x40000
-MEM_GUEST_LIMIT                 equ SIZE_1GB                             ; 0x40000000
+HV_REGION_BASE                  equ 0x00100000  ; Anchor for Hypervisor (RBX = 1MB)
+
+; --- Relative Offsets inside HV_REGION_BASE ---
+OFF_VMCB                        equ 0x00000000  ; +0KB   (4KB:  0x100000 - 0x100FFF)
+; [GUARD GAP 1: 0x101000 - 0x102FFF -> 2 Empty Pages (8KB)]
+
+OFF_HSAVE                       equ 0x00003000  ; +12KB  (4KB:  0x103000 - 0x103FFF)
+; [GUARD GAP 2: 0x104000 - 0x105FFF -> 2 Empty Pages (8KB)]
+
+OFF_MSRPM                       equ 0x00006000  ; +24KB  (8KB:  0x106000 - 0x107FFF)
+; [GUARD GAP 3: 0x108000 - 0x109FFF -> 2 Empty Pages (8KB)]
+
+OFF_IOPM                        equ 0x0000A000  ; +40KB  (12KB: 0x10A000 - 0x10CFFF)
+; [GUARD GAP 4: 0x10D000 - 0x10EFFF -> 2 Empty Pages (8KB)]
+
+OFF_HV_FREE                     equ 0x0000F000  ; +60KB  (4KB:  0x10F000 - 0x10FFFF Guest GPR Context)
+; [GUARD GAP 5: 0x110000 - 0x111FFF -> 2 Empty Pages (8KB)]
+
+OFF_HV_CODE                     equ 0x00012000  ; +72KB  (64KB: 0x112000 - 0x121FFF Hypervisor Code)
+; [GUARD GAP 6: 0x122000 - 0x12FFFF -> 14 Empty Pages (56KB) before NPT]
+
+; --- Resolved Physical Addresses (HV_REGION_BASE + Offset) ---
+MEM_VMCB                        equ (HV_REGION_BASE + OFF_VMCB)         ; 0x00100000
+MEM_HSAVE                       equ (HV_REGION_BASE + OFF_HSAVE)        ; 0x00103000
+MEM_MSRPM                       equ (HV_REGION_BASE + OFF_MSRPM)        ; 0x00106000
+MEM_IOPM                        equ (HV_REGION_BASE + OFF_IOPM)         ; 0x0010A000
+MEM_HV_FREE                     equ (HV_REGION_BASE + OFF_HV_FREE)      ; 0x0010F000
+MEM_HV_CODE                     equ (HV_REGION_BASE + OFF_HV_CODE)      ; 0x00112000
+
+; ============================================================================
+; REGION C: Guest Nested Page Tables - NPT (Base = 0x00130000 - 0x001FFFFF)
+; Placed LAST in Hypervisor space -> 832KB (208 Pages) available for expansion!
+; ============================================================================
+NPT_REGION_BASE                 equ 0x00130000  ; Anchor for NPT Tables
+
+; --- Relative Offsets inside NPT_REGION_BASE ---
+OFF_NPT_PML4                    equ 0x00000000  ; +0KB   (4KB: 0x130000 - 0x130FFF)
+OFF_NPT_PDPT                    equ 0x00001000  ; +4KB   (4KB: 0x131000 - 0x131FFF)
+OFF_NPT_PD                      equ 0x00002000  ; +8KB   (4KB: 0x132000 - 0x132FFF -> 0-1GB)
+OFF_NPT_PT                      equ 0x00003000  ; +12KB  (4KB: 0x133000 - 0x133FFF -> 0-2MB 4KB Guard)
+OFF_NPT_PD_1                    equ 0x00004000  ; +16KB  (4KB: 0x134000 - 0x134FFF -> 1-2GB)
+OFF_NPT_PD_2                    equ 0x00005000  ; +20KB  (4KB: 0x135000 - 0x135FFF -> 2-3GB)
+; (0x136000 - 0x1FFFFF: 808KB Free Expansion Room for future 4KB Page Tables!)
+
+; --- Resolved Physical Addresses (NPT_REGION_BASE + Offset) ---
+MEM_NPT_PML4                    equ (NPT_REGION_BASE + OFF_NPT_PML4)    ; 0x00130000
+MEM_NPT_PDPT                    equ (NPT_REGION_BASE + OFF_NPT_PDPT)    ; 0x00131000
+MEM_NPT_PD                      equ (NPT_REGION_BASE + OFF_NPT_PD)      ; 0x00132000
+MEM_NPT_PT                      equ (NPT_REGION_BASE + OFF_NPT_PT)      ; 0x00133000
+MEM_NPT_PD_1                    equ (NPT_REGION_BASE + OFF_NPT_PD_1)    ; 0x00134000
+MEM_NPT_PD_2                    equ (NPT_REGION_BASE + OFF_NPT_PD_2)    ; 0x00135000
+
+; --- NPT Protection Guard Range (Blocks Guest access to 0x100000 - 0x1FFFFF) ---
+NPT_HV_GUARD_START_PAGE         equ 0x100       ; Page 256 = PA 0x00100000 (Start of HV_REGION_BASE)
+NPT_HV_GUARD_END_PAGE           equ 0x200       ; Page 512 = PA 0x00200000 (Start of GUEST_REGION_BASE)
+
+; ============================================================================
+; REGION D: Guest Isolated Physical Space (Base = 0x00200000 - 0xBFFFFFFF)
+; ============================================================================
+GUEST_REGION_BASE               equ 0x00200000  ; First Guest-accessible Physical Frame (2MB)
+
+; --- Relative Offsets inside GUEST_REGION_BASE ---
+OFF_GUEST_CODE                  equ 0x00000000  ; +0KB   (0x00200000: Guest Entry Point)
+OFF_GUEST_DATA                  equ 0x00010000  ; +64KB  (0x00210000: Guest Data / GDT / IDT / Stack)
+
+; --- Resolved Physical Addresses ---
+MEM_GUEST_CODE                  equ (GUEST_REGION_BASE + OFF_GUEST_CODE) ; 0x00200000
+MEM_GUEST_DATA                  equ (GUEST_REGION_BASE + OFF_GUEST_DATA) ; 0x00210000
+MEM_GUEST_LIMIT                 equ SIZE_3GB                             ; 0xC0000000
 
 
 ;                        MSR organizition
@@ -222,140 +269,112 @@ MSR_AMD_EXT_APIC_ID             equ 0xC001001E  ; Extended Local APIC ID / Node 
 
 ;									MSRS Structure Coding
 ; ---------------------------------------------------------------------------------------------------------------
-section .text
-
 ; ============================================================================
 ; Complete Unified MSR & SVM Engine - Ryzen 5 3400G (Zen+ / Picasso)
 ; Rules: Zero RET, Zero Indirect JMP (jmp reg), Direct Hardcoded Labels Only
-; Inputs:
-;   RDI = Physical Address of 4KB-aligned Host Save Area (HSAVE_PA)
-;   RSI = Virtual Address of 4KB-aligned Guest VMCB (for memory writes)
-;   RDX = Physical Address of 4KB-aligned Guest VMCB (for VMSAVE/VMRUN)
-; Output:
-;   RAX = 0 on success, -1 if SVM is disabled/locked by BIOS
 ; ============================================================================
-
 svm_setup_entry:
-    ; Preserve VMCB Physical Address (RDX) in R8 since RDMSR/WRMSR clobber RDX
-    cli
-    mov r8, rdx
+cli
+; Enforce exact physical addresses from Memory Map
+mov rdi, MEM_HSAVE              ; 0x00009000 (4KB aligned Host Save Area)
+mov rsi, MEM_VMCB               ; 0x00008000 (Guest VMCB Base)
+mov r8,  MEM_VMCB               ; 0x00008000 (Physical VMCB for VMSAVE/VMRUN)
 ; ============================================================================
 ; 1. Unlock Max CPU Speed (P0 State + CPB Boost)
 ; ============================================================================
 unlock_cpu_max_speed:
-    ; Enable Core Performance Boost (CPB) in MSR_AMD_HWCR (0xC0010015)
-    ; Bit 25 = CpbDis (0 = Boost Enabled)
-    mov ecx, MSR_AMD_HWCR
-    rdmsr
-    and eax, ~(1 << 25)             ; Force CPB Boost ON
-    wrmsr
-
-    ; Request P-State 0 (Highest Hardware Frequency State)
-    mov ecx, MSR_AMD_PSTATE_CTL
-    rdmsr
-    and eax, ~0x07                  ; Select P0 (Max Speed)
-    wrmsr
-
+; Enable Core Performance Boost (CPB) in MSR_AMD_HWCR (0xC0010015)
+mov ecx, MSR_AMD_HWCR
+rdmsr
+and eax, ~(1 << 25)             ; Force CPB Boost ON
+wrmsr
+; Request P-State 0 (Highest Hardware Frequency State)
+mov ecx, MSR_AMD_PSTATE_CTL
+rdmsr
+and eax, ~0x07                  ; Select P0 (Max Speed)
+wrmsr
 ; ============================================================================
 ; 2. AMD SVM Initialization & Hardening (Zen+ Safe)
 ; ============================================================================
 init_svm_host_environment:
-    ; Step 1: Verify & Enable AMD SVM
-    mov ecx, MSR_VM_CR
-    rdmsr
-    test eax, VM_CR_SVMDIS          ; Check if SVM is disabled in BIOS
-    jnz .svm_disabled_error         ; Abort safely if SVMDIS=1
-
-    ; Enable SVME (Bit 12) and NXE (Bit 11) in EFER (0xC0000080)
-    mov ecx, MSR_EFER
-    rdmsr
-    or eax, (1 << 12) | (1 << 11)   ; Set EFER.SVME = 1, EFER.NXE = 1
-    wrmsr
-
-    ; Set Host Save Physical Address (Must be 4KB aligned)
+; Step 1: Verify & Enable AMD SVM
+mov ecx, MSR_VM_CR
+rdmsr
+test eax, VM_CR_SVMDIS          ; Check if SVM is disabled in BIOS
+jnz svm_disabled_error          ; Abort safely if SVMDIS=1
+; Enable SVME (Bit 12) and NXE (Bit 11) in EFER (0xC0000080)
+mov ecx, MSR_EFER
+rdmsr
+or eax, (1 << 12) | (1 << 11)   ; Set EFER.SVME = 1, EFER.NXE = 1
+wrmsr
+; Set Host Save Physical Address (Must be 4KB aligned: 0x00009000)
     mov ecx, MSR_VM_HSAVE_PA
-    mov eax, edi                    ; Low 32 bits of HSAVE_PA
-    mov rdx, rdi
-    shr rdx, 32                     ; High 32 bits of HSAVE_PA
+    mov eax, edi                    ; Low 32 bits (0x00009000)
+    xor edx, edx                    ; High 32 bits (0x00000000)
     wrmsr
 
-    ; Step 2: Performance & Memory Caching Setup
-    ; Reset APERF / MPERF for clean frequency scaling telemetry
-    xor eax, eax
-    xor edx, edx
-    mov ecx, MSR_MPERF
-    wrmsr
-    mov ecx, MSR_APERF
-    wrmsr
-
-    ; Ensure MTRR Default Type enables Write-Back (WB = 0x06) & MTRRs are active
-    mov ecx, MSR_MTRR_DEF_TYPE
-    rdmsr
-    and eax, ~0xFF                  ; Clear default memory type bits [7:0]
-    or eax, 0x06 | (1 << 11)        ; Set WB (0x06) and MTRR Enable (Bit 11)
-    wrmsr
-
-    ; Step 3: Safe Speculation & Hardware Hardening (Zen+ Verified)
-    ; Check CPUID Fn8000_0008 EBX for IBRS/STIBP/SSBD before touching MSR_SPEC_CTRL
-    mov eax, 0x80000008
-    cpuid
-    test ebx, (1 << 12) | (1 << 14) | (1 << 15) | (1 << 24)
-    jz .skip_spec_ctrl              ; Skip if not supported to prevent #GP
-
-    xor eax, eax
-    xor edx, edx
-    mov ecx, MSR_SPEC_CTRL          ; Zero out speculation mitigations for raw speed
-    wrmsr
+; Step 2: Performance & Memory Caching Setup
+xor eax, eax
+xor edx, edx
+mov ecx, MSR_MPERF
+wrmsr
+mov ecx, MSR_APERF
+wrmsr
+; Ensure MTRR Default Type enables Write-Back (WB = 0x06) & MTRRs are active
+mov ecx, MSR_MTRR_DEF_TYPE
+rdmsr
+and eax, ~0xFF
+or eax, 0x06 | (1 << 11)
+wrmsr
+; Step 3: Safe Speculation & Hardware Hardening (Zen+ Verified)
+mov eax, 0x80000008
+cpuid
+test ebx, (1 << 12) | (1 << 14) | (1 << 15) | (1 << 24)
+jz .skip_spec_ctrl
+xor eax, eax
+xor edx, edx
+mov ecx, MSR_SPEC_CTRL
+wrmsr
 .skip_spec_ctrl:
-
-    ; Lock SVM configuration in VM_CR & intercept INIT signals
-    mov ecx, MSR_VM_CR
-    rdmsr
-    or eax, VM_CR_LOCK | VM_CR_R_INIT
-    wrmsr
-
-    ; Enable Machine Check Exceptions (MCE) only if MCG_CTL_P (Bit 8) is present
-    mov ecx, MSR_MCG_CAP
-    rdmsr
-    test eax, (1 << 8)              ; Check MCG_CTL_P bit
-    jz .skip_mcg_ctl
-    mov ecx, MSR_MCG_CTL
-    mov eax, 0xFFFFFFFF
-    mov edx, 0xFFFFFFFF
-    wrmsr
+; Lock SVM configuration in VM_CR & intercept INIT signals
+mov ecx, MSR_VM_CR
+rdmsr
+or eax, VM_CR_LOCK | VM_CR_R_INIT
+wrmsr
+; Enable Machine Check Exceptions (MCE) only if MCG_CTL_P (Bit 8) is present
+mov ecx, MSR_MCG_CAP
+rdmsr
+test eax, (1 << 8)
+jz .skip_mcg_ctl
+mov ecx, MSR_MCG_CTL
+mov eax, 0xFFFFFFFF
+mov edx, 0xFFFFFFFF
+wrmsr
 .skip_mcg_ctl:
-
 ; ============================================================================
 ; 3. Sync Host State into Guest VMCB (RSI = Virtual VMCB, R8 = Physical VMCB)
 ; ============================================================================
 sync_guest_msrs_to_vmcb:
-    ; Copy Host PAT (0x277) to Guest VMCB G_PAT (Offset 0x668)
-    mov ecx, MSR_PAT
-    rdmsr
-    mov [rsi + 0x668], eax
-    mov [rsi + 0x66C], edx
-
-    ; Copy Host EFER (0xC0000080) to Guest VMCB EFER (Offset 0x4D0)
-    ; Note: SVME (Bit 12) MUST remain 1 in VMCB Guest EFER
-    mov ecx, MSR_EFER
-    rdmsr
-    mov [rsi + 0x4D0], eax
-    mov [rsi + 0x4D4], edx
-
-    ; Save FS, GS, KernelGS, STAR, LSTAR, CSTAR, SFMASK, SYSENTER into Guest VMCB
-    ; RAX MUST hold the PHYSICAL address of the VMCB (saved in R8)
-    mov rax, r8
-    vmsave rax
-
-    ; Success path: set RAX = 0 and jump over error handler
-    xor eax, eax
-    jmp .svm_setup_done
-
-.svm_disabled_error:
-    mov rax, -1                     ; Error: SVM is disabled/locked in BIOS
-
-.svm_setup_done:
-    ; Continue directly to next stage (VMCB Control Fields & VMRUN)
+; Copy Host PAT (0x277) to Guest VMCB G_PAT (Offset 0x668)
+mov ecx, MSR_PAT
+rdmsr
+mov [rsi + 0x668], eax
+mov [rsi + 0x66C], edx
+; Copy Host EFER (0xC0000080) to Guest VMCB EFER (Offset 0x4D0)
+mov ecx, MSR_EFER
+rdmsr
+mov [rsi + 0x4D0], eax
+mov [rsi + 0x4D4], edx
+; Save FS, GS, KernelGS, STAR, LSTAR, CSTAR, SFMASK, SYSENTER into Guest VMCB
+mov rax, r8
+vmsave
+; Success path: set RAX = 0 and jump over error handler
+xor eax, eax
+jmp svm_setup_done
+svm_disabled_error:
+mov rax, -1
+svm_setup_done:
+; Continue directly to next stage (VMCB Control Fields & VMRUN)
 
 
 
@@ -367,119 +386,104 @@ sync_guest_msrs_to_vmcb:
 
 
 
-
-
-
-[bits 64]
-; ============================================================================
-; AMD SVM (AMD-V) - VMCB State Save Area Offsets (Base: 0x400)
-; ============================================================================
 
 ; ============================================================================
-; 1. Physical Memory Layout & Base Offsets (4KB = 0x1000 Aligned)
-; ============================================================================
-HV_REGION_BASE                  equ 0x4000
-OFF_VMCB                        equ 0x0000      ; 0x04000 - 0x04FFF (4KB)
-OFF_HSAVE                       equ 0x1000      ; 0x05000 - 0x05FFF (4KB)
-OFF_HV_FREE                     equ 0x2000      ; 0x06000 - 0x06FFF (4KB)
-OFF_MSRPM                       equ 0x4000      ; 0x08000 - 0x09FFF (8KB)
-OFF_IOPM                        equ 0x6000      ; 0x0A000 - 0x0CFFF (12KB)
-
-; ============================================================================
-; 2. VMCB State Save Area - Full Addresses (HV_REGION_BASE + OFF_VMCB + Offset)
+; 2. VMCB State Save Area - Relative Offsets from VMCB Base (0x400 - 0x780)
+; Anchor Register: RSI = MEM_VMCB (0x00100000)
 ; ============================================================================
 
-VMCB_STATE_BASE                 equ (HV_REGION_BASE + OFF_VMCB + 0x400)
+VMCB_STATE_BASE                 equ 0x400
 ; --- Segment Registers (Selector: +0, Attrib: +2, Limit: +4, Base: +8) ---
-VMCB_STATE_ES_SEL               equ (HV_REGION_BASE + OFF_VMCB + 0x400)
-VMCB_STATE_ES_ATTRIB            equ (HV_REGION_BASE + OFF_VMCB + 0x402)
-VMCB_STATE_ES_LIMIT             equ (HV_REGION_BASE + OFF_VMCB + 0x404)
-VMCB_STATE_ES_BASE              equ (HV_REGION_BASE + OFF_VMCB + 0x408)
-VMCB_STATE_CS_SEL               equ (HV_REGION_BASE + OFF_VMCB + 0x410)
-VMCB_STATE_CS_ATTRIB            equ (HV_REGION_BASE + OFF_VMCB + 0x412)
-VMCB_STATE_CS_LIMIT             equ (HV_REGION_BASE + OFF_VMCB + 0x414)
-VMCB_STATE_CS_BASE              equ (HV_REGION_BASE + OFF_VMCB + 0x418)
-VMCB_STATE_SS_SEL               equ (HV_REGION_BASE + OFF_VMCB + 0x420)
-VMCB_STATE_SS_ATTRIB            equ (HV_REGION_BASE + OFF_VMCB + 0x422)
-VMCB_STATE_SS_LIMIT             equ (HV_REGION_BASE + OFF_VMCB + 0x424)
-VMCB_STATE_SS_BASE              equ (HV_REGION_BASE + OFF_VMCB + 0x428)
-VMCB_STATE_DS_SEL               equ (HV_REGION_BASE + OFF_VMCB + 0x430)
-VMCB_STATE_DS_ATTRIB            equ (HV_REGION_BASE + OFF_VMCB + 0x432)
-VMCB_STATE_DS_LIMIT             equ (HV_REGION_BASE + OFF_VMCB + 0x434)
-VMCB_STATE_DS_BASE              equ (HV_REGION_BASE + OFF_VMCB + 0x438)
-VMCB_STATE_FS_SEL               equ (HV_REGION_BASE + OFF_VMCB + 0x440)
-VMCB_STATE_FS_ATTRIB            equ (HV_REGION_BASE + OFF_VMCB + 0x442)
-VMCB_STATE_FS_LIMIT             equ (HV_REGION_BASE + OFF_VMCB + 0x444)
-VMCB_STATE_FS_BASE              equ (HV_REGION_BASE + OFF_VMCB + 0x448)
-VMCB_STATE_GS_SEL               equ (HV_REGION_BASE + OFF_VMCB + 0x450)
-VMCB_STATE_GS_ATTRIB            equ (HV_REGION_BASE + OFF_VMCB + 0x452)
-VMCB_STATE_GS_LIMIT             equ (HV_REGION_BASE + OFF_VMCB + 0x454)
-VMCB_STATE_GS_BASE              equ (HV_REGION_BASE + OFF_VMCB + 0x458)
+VMCB_STATE_ES_SEL               equ 0x400
+VMCB_STATE_ES_ATTRIB            equ 0x402
+VMCB_STATE_ES_LIMIT             equ 0x404
+VMCB_STATE_ES_BASE              equ 0x408
+VMCB_STATE_CS_SEL               equ 0x410
+VMCB_STATE_CS_ATTRIB            equ 0x412
+VMCB_STATE_CS_LIMIT             equ 0x414
+VMCB_STATE_CS_BASE              equ 0x418
+VMCB_STATE_SS_SEL               equ 0x420
+VMCB_STATE_SS_ATTRIB            equ 0x422
+VMCB_STATE_SS_LIMIT             equ 0x424
+VMCB_STATE_SS_BASE              equ 0x428
+VMCB_STATE_DS_SEL               equ 0x430
+VMCB_STATE_DS_ATTRIB            equ 0x432
+VMCB_STATE_DS_LIMIT             equ 0x434
+VMCB_STATE_DS_BASE              equ 0x438
+VMCB_STATE_FS_SEL               equ 0x440
+VMCB_STATE_FS_ATTRIB            equ 0x442
+VMCB_STATE_FS_LIMIT             equ 0x444
+VMCB_STATE_FS_BASE              equ 0x448
+VMCB_STATE_GS_SEL               equ 0x450
+VMCB_STATE_GS_ATTRIB            equ 0x452
+VMCB_STATE_GS_LIMIT             equ 0x454
+VMCB_STATE_GS_BASE              equ 0x458
 ; --- Descriptor Tables & Task Registers ---
-VMCB_STATE_GDTR_LIMIT           equ (HV_REGION_BASE + OFF_VMCB + 0x464)
-VMCB_STATE_GDTR_BASE            equ (HV_REGION_BASE + OFF_VMCB + 0x468)
-VMCB_STATE_LDTR_SEL             equ (HV_REGION_BASE + OFF_VMCB + 0x470)
-VMCB_STATE_LDTR_ATTRIB          equ (HV_REGION_BASE + OFF_VMCB + 0x472)
-VMCB_STATE_LDTR_LIMIT           equ (HV_REGION_BASE + OFF_VMCB + 0x474)
-VMCB_STATE_LDTR_BASE            equ (HV_REGION_BASE + OFF_VMCB + 0x478)
-VMCB_STATE_IDTR_LIMIT           equ (HV_REGION_BASE + OFF_VMCB + 0x484)
-VMCB_STATE_IDTR_BASE            equ (HV_REGION_BASE + OFF_VMCB + 0x488)
-VMCB_STATE_TR_SEL               equ (HV_REGION_BASE + OFF_VMCB + 0x490)
-VMCB_STATE_TR_ATTRIB            equ (HV_REGION_BASE + OFF_VMCB + 0x492)
-VMCB_STATE_TR_LIMIT             equ (HV_REGION_BASE + OFF_VMCB + 0x494)
-VMCB_STATE_TR_BASE              equ (HV_REGION_BASE + OFF_VMCB + 0x498)
+VMCB_STATE_GDTR_LIMIT           equ 0x464
+VMCB_STATE_GDTR_BASE            equ 0x468
+VMCB_STATE_LDTR_SEL             equ 0x470
+VMCB_STATE_LDTR_ATTRIB          equ 0x472
+VMCB_STATE_LDTR_LIMIT           equ 0x474
+VMCB_STATE_LDTR_BASE            equ 0x478
+VMCB_STATE_IDTR_LIMIT           equ 0x484
+VMCB_STATE_IDTR_BASE            equ 0x488
+VMCB_STATE_TR_SEL               equ 0x490
+VMCB_STATE_TR_ATTRIB            equ 0x492
+VMCB_STATE_TR_LIMIT             equ 0x494
+VMCB_STATE_TR_BASE              equ 0x498
 ; --- Privilege Level & Extended Feature Enable ---
-VMCB_STATE_CPL                  equ (HV_REGION_BASE + OFF_VMCB + 0x4CB)
-VMCB_STATE_EFER                 equ (HV_REGION_BASE + OFF_VMCB + 0x4D0)
+VMCB_STATE_CPL                  equ 0x4CB
+VMCB_STATE_EFER                 equ 0x4D0
 ; --- Control & Debug Registers ---
-VMCB_STATE_CR4                  equ (HV_REGION_BASE + OFF_VMCB + 0x548)
-VMCB_STATE_CR3                  equ (HV_REGION_BASE + OFF_VMCB + 0x550)
-VMCB_STATE_CR0                  equ (HV_REGION_BASE + OFF_VMCB + 0x558)
-VMCB_STATE_DR7                  equ (HV_REGION_BASE + OFF_VMCB + 0x560)
-VMCB_STATE_DR6                  equ (HV_REGION_BASE + OFF_VMCB + 0x568)
+VMCB_STATE_CR4                  equ 0x548
+VMCB_STATE_CR3                  equ 0x550
+VMCB_STATE_CR0                  equ 0x558
+VMCB_STATE_DR7                  equ 0x560
+VMCB_STATE_DR6                  equ 0x568
 ; --- Execution & Stack State ---
-VMCB_STATE_RFLAGS               equ (HV_REGION_BASE + OFF_VMCB + 0x570)
-VMCB_STATE_RIP                  equ (HV_REGION_BASE + OFF_VMCB + 0x578)
-VMCB_STATE_RSP                  equ (HV_REGION_BASE + OFF_VMCB + 0x5D8)
-VMCB_STATE_RAX                  equ (HV_REGION_BASE + OFF_VMCB + 0x5F8)
+VMCB_STATE_RFLAGS               equ 0x570
+VMCB_STATE_RIP                  equ 0x578
+VMCB_STATE_RSP                  equ 0x5D8
+VMCB_STATE_RAX                  equ 0x5F8
 ; --- Syscall / Sysenter & SwapGS MSRs ---
-VMCB_STATE_STAR                 equ (HV_REGION_BASE + OFF_VMCB + 0x600)
-VMCB_STATE_LSTAR                equ (HV_REGION_BASE + OFF_VMCB + 0x608)
-VMCB_STATE_CSTAR                equ (HV_REGION_BASE + OFF_VMCB + 0x610)
-VMCB_STATE_SFMASK               equ (HV_REGION_BASE + OFF_VMCB + 0x618)
-VMCB_STATE_KERNEL_GS_BASE       equ (HV_REGION_BASE + OFF_VMCB + 0x620)
-VMCB_STATE_SYSENTER_CS          equ (HV_REGION_BASE + OFF_VMCB + 0x628)
-VMCB_STATE_SYSENTER_ESP         equ (HV_REGION_BASE + OFF_VMCB + 0x630)
-VMCB_STATE_SYSENTER_EIP         equ (HV_REGION_BASE + OFF_VMCB + 0x638)
+VMCB_STATE_STAR                 equ 0x600
+VMCB_STATE_LSTAR                equ 0x608
+VMCB_STATE_CSTAR                equ 0x610
+VMCB_STATE_SFMASK               equ 0x618
+VMCB_STATE_KERNEL_GS_BASE       equ 0x620
+VMCB_STATE_SYSENTER_CS          equ 0x628
+VMCB_STATE_SYSENTER_ESP         equ 0x630
+VMCB_STATE_SYSENTER_EIP         equ 0x638
 ; --- Page Fault & PAT ---
-VMCB_STATE_CR2                  equ (HV_REGION_BASE + OFF_VMCB + 0x640)
-VMCB_STATE_G_PAT                equ (HV_REGION_BASE + OFF_VMCB + 0x668)
+VMCB_STATE_CR2                  equ 0x640
+VMCB_STATE_G_PAT                equ 0x668
 ; --- Debug & LBR Virtualization MSRs ---
-VMCB_STATE_DBGCTL               equ (HV_REGION_BASE + OFF_VMCB + 0x670)
-VMCB_STATE_BR_FROM              equ (HV_REGION_BASE + OFF_VMCB + 0x678)
-VMCB_STATE_BR_TO                equ (HV_REGION_BASE + OFF_VMCB + 0x680)
-VMCB_STATE_LASTEXCPFROM         equ (HV_REGION_BASE + OFF_VMCB + 0x688)
-VMCB_STATE_LASTEXCPTO           equ (HV_REGION_BASE + OFF_VMCB + 0x690)
+VMCB_STATE_DBGCTL               equ 0x670
+VMCB_STATE_BR_FROM              equ 0x678
+VMCB_STATE_BR_TO                equ 0x680
+VMCB_STATE_LASTEXCPFROM         equ 0x688
+VMCB_STATE_LASTEXCPTO           equ 0x690
 ; --- SEV-ES / SEV-SNP Encrypted State Area ---
-VMCB_STATE_SPEC_CTRL            equ (HV_REGION_BASE + OFF_VMCB + 0x6E0)
-VMCB_STATE_PKRU                 equ (HV_REGION_BASE + OFF_VMCB + 0x708)
-VMCB_STATE_TSC_AUX              equ (HV_REGION_BASE + OFF_VMCB + 0x70C)
+VMCB_STATE_SPEC_CTRL            equ 0x6E0
+VMCB_STATE_PKRU                 equ 0x708
+VMCB_STATE_TSC_AUX              equ 0x70C
 ; --- General Purpose Registers (SEV-ES VMSA) ---
-VMCB_STATE_SEV_RCX              equ (HV_REGION_BASE + OFF_VMCB + 0x710)
-VMCB_STATE_SEV_RDX              equ (HV_REGION_BASE + OFF_VMCB + 0x718)
-VMCB_STATE_SEV_RBX              equ (HV_REGION_BASE + OFF_VMCB + 0x720)
-VMCB_STATE_SEV_RBP              equ (HV_REGION_BASE + OFF_VMCB + 0x730)
-VMCB_STATE_SEV_RSI              equ (HV_REGION_BASE + OFF_VMCB + 0x738)
-VMCB_STATE_SEV_RDI              equ (HV_REGION_BASE + OFF_VMCB + 0x740)
-VMCB_STATE_SEV_R8               equ (HV_REGION_BASE + OFF_VMCB + 0x748)
-VMCB_STATE_SEV_R9               equ (HV_REGION_BASE + OFF_VMCB + 0x750)
-VMCB_STATE_SEV_R10              equ (HV_REGION_BASE + OFF_VMCB + 0x758)
-VMCB_STATE_SEV_R11              equ (HV_REGION_BASE + OFF_VMCB + 0x760)
-VMCB_STATE_SEV_R12              equ (HV_REGION_BASE + OFF_VMCB + 0x768)
-VMCB_STATE_SEV_R13              equ (HV_REGION_BASE + OFF_VMCB + 0x770)
-VMCB_STATE_SEV_R14              equ (HV_REGION_BASE + OFF_VMCB + 0x778)
-VMCB_STATE_SEV_R15              equ (HV_REGION_BASE + OFF_VMCB + 0x780)
+VMCB_STATE_SEV_RCX              equ 0x710
+VMCB_STATE_SEV_RDX              equ 0x718
+VMCB_STATE_SEV_RBX              equ 0x720
+VMCB_STATE_SEV_RBP              equ 0x730
+VMCB_STATE_SEV_RSI              equ 0x738
+VMCB_STATE_SEV_RDI              equ 0x740
+VMCB_STATE_SEV_R8               equ 0x748
+VMCB_STATE_SEV_R9               equ 0x750
+VMCB_STATE_SEV_R10              equ 0x758
+VMCB_STATE_SEV_R11              equ 0x760
+VMCB_STATE_SEV_R12              equ 0x768
+VMCB_STATE_SEV_R13              equ 0x770
+VMCB_STATE_SEV_R14              equ 0x778
+VMCB_STATE_SEV_R15              equ 0x780
 VMCB_TOTAL_SIZE                 equ 0x1000
+
 ; ============================================================================
 ; 3. CPUID Leaves & Feature Flags for SVM
 ; ============================================================================
@@ -498,72 +502,72 @@ SVM_FEAT_PAUSE_FILTER           equ (1 << 10)
 SVM_FEAT_AVIC                   equ (1 << 13)
 SVM_FEAT_VMSAVE_VIRT            equ (1 << 15)
 SVM_FEAT_VGIF                   equ (1 << 16)
+
 ; ============================================================================
-; 4. VMCB Control Area - Full Addresses (HV_REGION_BASE + OFF_VMCB + Offset)
+; 4. VMCB Control Area - Relative Offsets from VMCB Base (0x000 - 0x3FF)
+; Anchor Register: RSI = MEM_VMCB (0x00100000)
 ; ============================================================================
-VMCB_CTRL_BASE                  equ (HV_REGION_BASE + OFF_VMCB + 0x000)
+VMCB_CTRL_BASE                  equ 0x000
 ; --- Intercept Vectors ---
-VMCB_CTRL_INTERCEPT_CR_READ     equ (HV_REGION_BASE + OFF_VMCB + 0x000)
-VMCB_CTRL_INTERCEPT_CR_WRITE    equ (HV_REGION_BASE + OFF_VMCB + 0x002)
-VMCB_CTRL_INTERCEPT_DR_READ     equ (HV_REGION_BASE + OFF_VMCB + 0x004)
-VMCB_CTRL_INTERCEPT_DR_WRITE    equ (HV_REGION_BASE + OFF_VMCB + 0x006)
-VMCB_CTRL_INTERCEPT_EXCEPTIONS  equ (HV_REGION_BASE + OFF_VMCB + 0x008)
-VMCB_CTRL_INTERCEPT_MISC1       equ (HV_REGION_BASE + OFF_VMCB + 0x00C)
-VMCB_CTRL_INTERCEPT_MISC2       equ (HV_REGION_BASE + OFF_VMCB + 0x010)
-VMCB_CTRL_INTERCEPT_MISC3       equ (HV_REGION_BASE + OFF_VMCB + 0x014)
+VMCB_CTRL_INTERCEPT_CR_READ     equ 0x000
+VMCB_CTRL_INTERCEPT_CR_WRITE    equ 0x002
+VMCB_CTRL_INTERCEPT_DR_READ     equ 0x004
+VMCB_CTRL_INTERCEPT_DR_WRITE    equ 0x006
+VMCB_CTRL_INTERCEPT_EXCEPTIONS  equ 0x008
+VMCB_CTRL_INTERCEPT_MISC1       equ 0x00C
+VMCB_CTRL_INTERCEPT_MISC2       equ 0x010
+VMCB_CTRL_INTERCEPT_MISC3       equ 0x014
 ; --- Filters & Permission Bitmaps ---
-VMCB_CTRL_PAUSE_FILTER_THRESH   equ (HV_REGION_BASE + OFF_VMCB + 0x03C)
-VMCB_CTRL_PAUSE_FILTER_COUNT    equ (HV_REGION_BASE + OFF_VMCB + 0x03E)
-VMCB_CTRL_IOPM_BASE_PA          equ (HV_REGION_BASE + OFF_VMCB + 0x040)
-VMCB_CTRL_MSRPM_BASE_PA         equ (HV_REGION_BASE + OFF_VMCB + 0x048)
-VMCB_CTRL_TSC_OFFSET            equ (HV_REGION_BASE + OFF_VMCB + 0x050)
+VMCB_CTRL_PAUSE_FILTER_THRESH   equ 0x03C
+VMCB_CTRL_PAUSE_FILTER_COUNT    equ 0x03E
+VMCB_CTRL_IOPM_BASE_PA          equ 0x040
+VMCB_CTRL_MSRPM_BASE_PA         equ 0x048
+VMCB_CTRL_TSC_OFFSET            equ 0x050
 ; --- Guest ASID & TLB Control ---
-VMCB_CTRL_GUEST_ASID            equ (HV_REGION_BASE + OFF_VMCB + 0x058)
-VMCB_CTRL_TLB_CONTROL           equ (HV_REGION_BASE + OFF_VMCB + 0x05C)
+VMCB_CTRL_GUEST_ASID            equ 0x058
+VMCB_CTRL_TLB_CONTROL           equ 0x05C
 TLB_CTRL_DO_NOTHING             equ 0x00
 TLB_CTRL_FLUSH_ALL              equ 0x01
 TLB_CTRL_FLUSH_GUEST_ASID       equ 0x03
-
 TLB_CTRL_FLUSH_GUEST_NONGLOBAL  equ 0x07
 ; --- Virtual Interrupts (V_IRQ / V_TPR / GIF) ---
-VMCB_CTRL_V_TPR                 equ (HV_REGION_BASE + OFF_VMCB + 0x060)
-VMCB_CTRL_V_IRQ                 equ (HV_REGION_BASE + OFF_VMCB + 0x061)
-VMCB_CTRL_V_INTR_PRIO           equ (HV_REGION_BASE + OFF_VMCB + 0x062)
-VMCB_CTRL_V_IGN_TPR             equ (HV_REGION_BASE + OFF_VMCB + 0x063)
-VMCB_CTRL_V_INTR_MASKING        equ (HV_REGION_BASE + OFF_VMCB + 0x064)
-VMCB_CTRL_V_GIF                 equ (HV_REGION_BASE + OFF_VMCB + 0x065)
-VMCB_CTRL_V_INTR_VECTOR         equ (HV_REGION_BASE + OFF_VMCB + 0x068)
+VMCB_CTRL_V_TPR                 equ 0x060
+VMCB_CTRL_V_IRQ                 equ 0x061
+VMCB_CTRL_V_INTR_PRIO           equ 0x062
+VMCB_CTRL_V_IGN_TPR             equ 0x063
+VMCB_CTRL_V_INTR_MASKING        equ 0x064
+VMCB_CTRL_V_GIF                 equ 0x065
+VMCB_CTRL_V_INTR_VECTOR         equ 0x068
 ; --- Interrupt Shadow & Exit Information ---
-VMCB_CTRL_INTERRUPT_SHADOW      equ (HV_REGION_BASE + OFF_VMCB + 0x06C)
-VMCB_CTRL_EXITCODE              equ (HV_REGION_BASE + OFF_VMCB + 0x070)
-VMCB_CTRL_EXITINFO1             equ (HV_REGION_BASE + OFF_VMCB + 0x078)
-VMCB_CTRL_EXITINFO2             equ (HV_REGION_BASE + OFF_VMCB + 0x080)
-VMCB_CTRL_EXITINTINFO           equ (HV_REGION_BASE + OFF_VMCB + 0x088)
+VMCB_CTRL_INTERRUPT_SHADOW      equ 0x06C
+VMCB_CTRL_EXITCODE              equ 0x070
+VMCB_CTRL_EXITINFO1             equ 0x078
+VMCB_CTRL_EXITINFO2             equ 0x080
+VMCB_CTRL_EXITINTINFO           equ 0x088
 ; --- Nested Paging (NPT) & AVIC ---
-VMCB_CTRL_NP_ENABLE             equ (HV_REGION_BASE + OFF_VMCB + 0x090)
-VMCB_CTRL_AVIC_APIC_BAR         equ (HV_REGION_BASE + OFF_VMCB + 0x098)
-VMCB_CTRL_GHCB_PA               equ (HV_REGION_BASE + OFF_VMCB + 0x0A0)
+VMCB_CTRL_NP_ENABLE             equ 0x090
+VMCB_CTRL_AVIC_APIC_BAR         equ 0x098
+VMCB_CTRL_GHCB_PA               equ 0x0A0
 ; --- Event Injection ---
-VMCB_CTRL_EVENTINJ              equ (HV_REGION_BASE + OFF_VMCB + 0x0A8)
+VMCB_CTRL_EVENTINJ              equ 0x0A8
 EVENTINJ_VALID                  equ (1 << 31)
 EVENTINJ_ERRCODE_VALID          equ (1 << 11)
 EVENTINJ_TYPE_INTR              equ (0 << 8)
 EVENTINJ_TYPE_NMI               equ (2 << 8)
 EVENTINJ_TYPE_EXCEPTION         equ (3 << 8)
 EVENTINJ_TYPE_SOFT_INT          equ (4 << 8)
-VMCB_CTRL_N_CR3                 equ (HV_REGION_BASE + OFF_VMCB + 0x0B0)
+VMCB_CTRL_N_CR3                 equ 0x0B0
 ; --- LBR Virtualization & VMCB Clean Bits ---
-VMCB_CTRL_LBR_VIRT_ENABLE       equ (HV_REGION_BASE + OFF_VMCB + 0x0B8)
-VMCB_CTRL_VMCB_CLEAN            equ (HV_REGION_BASE + OFF_VMCB + 0x0C0)
-VMCB_CTRL_NRIP                  equ (HV_REGION_BASE + OFF_VMCB + 0x0C8)
+VMCB_CTRL_LBR_VIRT_ENABLE       equ 0x0B8
+VMCB_CTRL_VMCB_CLEAN            equ 0x0C0
+VMCB_CTRL_NRIP                  equ 0x0C8
 ; --- Instruction Bytes & APIC Backing ---
-VMCB_CTRL_NUM_OF_BYTES_FETCHED  equ (HV_REGION_BASE + OFF_VMCB + 0x0D0)
-VMCB_CTRL_GUEST_INST_BYTES      equ (HV_REGION_BASE + OFF_VMCB + 0x0D1)
-VMCB_CTRL_AVIC_BACKING_PAGE_PA  equ (HV_REGION_BASE + OFF_VMCB + 0x0E0)
-VMCB_CTRL_AVIC_LOGICAL_TABLE_PA equ (HV_REGION_BASE + OFF_VMCB + 0x0F0)
-VMCB_CTRL_AVIC_PHYS_TABLE_PA    equ (HV_REGION_BASE + OFF_VMCB + 0x0F8)
-VMCB_CTRL_VMSA_PA               equ (HV_REGION_BASE + OFF_VMCB + 0x108)
-
+VMCB_CTRL_NUM_OF_BYTES_FETCHED  equ 0x0D0
+VMCB_CTRL_GUEST_INST_BYTES      equ 0x0D1
+VMCB_CTRL_AVIC_BACKING_PAGE_PA  equ 0x0E0
+VMCB_CTRL_AVIC_LOGICAL_TABLE_PA equ 0x0F0
+VMCB_CTRL_AVIC_PHYS_TABLE_PA    equ 0x0F8
+VMCB_CTRL_VMSA_PA               equ 0x108
 
 ; ----------------------------------------------------------------------------
 ; 3. Intercept Vector Bitmasks (MISC1 @ 0x00C, MISC2 @ 0x010)
@@ -760,142 +764,151 @@ HCALL_GET_INFO                  equ 0x1002      ; Query hypervisor status / NPT 
 ; Hypervisor VMCB & Hermetic Isolation Engine - AMD SVM (Ryzen 5 3400G)
 ; Rules: Zero RET, Zero Indirect JMP, Zero Stack Usage (RSP untouched)
 ; ============================================================================
-section .text
 
 hypervisor_init_vmcb:
-mov rbx, HV_REGION_BASE                         ; Anchor base address in RBX
+    mov rbx, HV_REGION_BASE                         ; Anchor base address in RBX (0x00100000)
 
-; 1. Hermetic Lock of MSRPM (8KB) & IOPM (12KB) -> 0xFF = Intercept All
-lea rdi, [rbx + OFF_MSRPM]
-mov eax, 0xFFFFFFFF
-mov ecx, (SIZE_8KB / 4)
-rep stosd
-lea rdi, [rbx + OFF_IOPM]
-mov ecx, (SIZE_12KB / 4)                        ; EAX is already 0xFFFFFFFF
-rep stosd
+    ; 1. Hermetic Lock of MSRPM (8KB) & IOPM (12KB) -> 0xFF = Intercept All
+    lea rdi, [rbx + OFF_MSRPM]
+    mov eax, 0xFFFFFFFF
+    mov ecx, (SIZE_8KB / 4)
+    rep stosd
+    lea rdi, [rbx + OFF_IOPM]
+    mov ecx, (SIZE_12KB / 4)                        ; EAX is already 0xFFFFFFFF
+    rep stosd
 
-; 2. Zero out VMCB (4KB) & Guest Context Buffer
-lea rdi, [rbx + OFF_VMCB]
-xor eax, eax
-mov ecx, (VMCB_TOTAL_SIZE / 8)
-rep stosq
-lea rdi, [rbx + OFF_HV_FREE]
-mov ecx, (CTX_TOTAL_SIZE / 8)                   ; EAX is already 0
-rep stosq
-lea rsi, [rbx + OFF_VMCB]                       ; RSI = VMCB Base
+    ; 2. Zero out VMCB (4KB) & Guest Context Buffer
+    lea rdi, [rbx + OFF_VMCB]
+    xor eax, eax
+    mov ecx, (VMCB_TOTAL_SIZE / 8)
+    rep stosq
+    lea rdi, [rbx + OFF_HV_FREE]
+    mov ecx, (CTX_TOTAL_SIZE / 8)                   ; EAX is already 0
+    rep stosq
+    lea rsi, [rbx + OFF_VMCB]                       ; RSI = VMCB Base (0x00100000)
 
-; 3. VMCB Control Area (0x000 - 0x3FF)
-mov word  [rsi + VMCB_CTRL_INTERCEPT_CR_WRITE], 0xFFFF
-mov dword [rsi + VMCB_CTRL_INTERCEPT_EXCEPTIONS], (1 << 1) | (1 << 3) | (1 << 6) | (1 << 13) | (1 << 14)
-mov dword [rsi + VMCB_CTRL_INTERCEPT_MISC1], INTERCEPT_CPUID | INTERCEPT_HLT | INTERCEPT_IOIO_PROT | INTERCEPT_MSR_PROT | INTERCEPT_SHUTDOWN | INTERCEPT_RDTSC
-mov dword [rsi + VMCB_CTRL_INTERCEPT_MISC2], INTERCEPT_VMRUN | INTERCEPT_VMMCALL | INTERCEPT_VMLOAD | INTERCEPT_VMSAVE | INTERCEPT_STGI | INTERCEPT_CLGI
+    ; 3. VMCB Control Area (Relative Offsets 0x000 - 0x3FF)
+    mov word  [rsi + VMCB_CTRL_INTERCEPT_CR_WRITE], 0xFFFF
+    mov dword [rsi + VMCB_CTRL_INTERCEPT_EXCEPTIONS], (1 << 1) | (1 << 3) | (1 << 6) | (1 << 13) | (1 << 14)
+    mov dword [rsi + VMCB_CTRL_INTERCEPT_MISC1], INTERCEPT_CPUID | INTERCEPT_HLT | INTERCEPT_IOIO_PROT | INTERCEPT_MSR_PROT | INTERCEPT_SHUTDOWN | INTERCEPT_RDTSC
+    mov dword [rsi + VMCB_CTRL_INTERCEPT_MISC2], INTERCEPT_VMRUN | INTERCEPT_VMMCALL | INTERCEPT_VMLOAD | INTERCEPT_VMSAVE | INTERCEPT_STGI | INTERCEPT_CLGI
+    lea rax, [rbx + OFF_IOPM]
+    mov [rsi + VMCB_CTRL_IOPM_BASE_PA], rax
+    lea rax, [rbx + OFF_MSRPM]
+    mov [rsi + VMCB_CTRL_MSRPM_BASE_PA], rax
+    mov dword [rsi + VMCB_CTRL_GUEST_ASID], 1
+    mov byte  [rsi + VMCB_CTRL_TLB_CONTROL], TLB_CTRL_FLUSH_ALL
+    mov qword [rsi + VMCB_CTRL_NP_ENABLE], 1
+    mov qword [rsi + VMCB_CTRL_N_CR3], MEM_NPT_PML4
 
-lea rax, [rbx + OFF_IOPM]
-mov [rsi + VMCB_CTRL_IOPM_BASE_PA], rax
-lea rax, [rbx + OFF_MSRPM]
-mov [rsi + VMCB_CTRL_MSRPM_BASE_PA], rax
+    ; 4. VMCB Guest State Save Area - Segments (CS=0x08, Data=0x10, TR=0x18)
+    mov word  [rsi + VMCB_STATE_CS_SEL], 0x08
+    mov word  [rsi + VMCB_STATE_CS_ATTRIB], SEG_ATTR_64BIT_CS
+    mov dword [rsi + VMCB_STATE_CS_LIMIT], 0xFFFFFFFF
+    mov word  [rsi + VMCB_STATE_DS_SEL], 0x10
+    mov word  [rsi + VMCB_STATE_DS_ATTRIB], SEG_ATTR_64BIT_DS
+    mov dword [rsi + VMCB_STATE_DS_LIMIT], 0xFFFFFFFF
+    mov word  [rsi + VMCB_STATE_ES_SEL], 0x10
+    mov word  [rsi + VMCB_STATE_ES_ATTRIB], SEG_ATTR_64BIT_DS
+    mov dword [rsi + VMCB_STATE_ES_LIMIT], 0xFFFFFFFF
+    mov word  [rsi + VMCB_STATE_SS_SEL], 0x10
+    mov word  [rsi + VMCB_STATE_SS_ATTRIB], SEG_ATTR_64BIT_DS
+    mov dword [rsi + VMCB_STATE_SS_LIMIT], 0xFFFFFFFF
+    mov word  [rsi + VMCB_STATE_FS_SEL], 0x10
+    mov word  [rsi + VMCB_STATE_FS_ATTRIB], SEG_ATTR_64BIT_DS
+    mov dword [rsi + VMCB_STATE_FS_LIMIT], 0xFFFFFFFF
+    mov word  [rsi + VMCB_STATE_GS_SEL], 0x10
+    mov word  [rsi + VMCB_STATE_GS_ATTRIB], SEG_ATTR_64BIT_DS
+    mov dword [rsi + VMCB_STATE_GS_LIMIT], 0xFFFFFFFF
+    mov word  [rsi + VMCB_STATE_TR_SEL], 0x18
+    mov word  [rsi + VMCB_STATE_TR_ATTRIB], (SEG_ATTR_TYPE_TSS_AVAIL | SEG_ATTR_P)
+    mov dword [rsi + VMCB_STATE_TR_LIMIT], 0x67
 
-mov dword [rsi + VMCB_CTRL_GUEST_ASID], 1
-mov byte  [rsi + VMCB_CTRL_TLB_CONTROL], TLB_CTRL_FLUSH_ALL
-mov qword [rsi + VMCB_CTRL_NP_ENABLE], 1
-mov qword [rsi + VMCB_CTRL_N_CR3], MEM_NPT_PML4
+    ; 5. Guest Registers, Paging & Descriptor Tables (Bases already 0 from rep stosq)
+    mov qword [rsi + VMCB_STATE_EFER], GUEST_64BIT_EFER
+    mov eax, (CR0_PE | CR0_ET | CR0_WP | CR0_PG)
+    mov [rsi + VMCB_STATE_CR0], rax
+    mov qword [rsi + VMCB_STATE_CR4], (CR4_PAE | CR4_PGE | CR4_OSFXSR | CR4_OSXMMEXCPT)
+    mov qword [rsi + VMCB_STATE_CR3], MEM_HOST_PML4
+    mov qword [rsi + VMCB_STATE_DR7], 0x400
+    mov eax, 0xFFFF0FF0
+    mov [rsi + VMCB_STATE_DR6], rax
+    mov qword [rsi + VMCB_STATE_RFLAGS], RFLAGS_RESERVED_1
+    mov qword [rsi + VMCB_STATE_RIP], MEM_GUEST_CODE
+    mov qword [rsi + VMCB_STATE_RSP], (MEM_GUEST_DATA + 0xF000)
+    mov ecx, MSR_PAT
+    rdmsr
+    mov [rsi + VMCB_STATE_G_PAT], eax
+    mov [rsi + VMCB_STATE_G_PAT + 4], edx
+    mov word  [rsi + VMCB_STATE_GDTR_LIMIT], 0x27
+    mov qword [rsi + VMCB_STATE_GDTR_BASE], (MEM_GUEST_DATA + 0x1000)
+    mov word  [rsi + VMCB_STATE_IDTR_LIMIT], 0xFFF
+    mov qword [rsi + VMCB_STATE_IDTR_BASE], (MEM_GUEST_DATA + 0x2000)
 
-; 4. VMCB Guest State Save Area - Segments (CS=0x08, Data=0x10, TR=0x18)
-mov word  [rsi + VMCB_STATE_CS_SEL], 0x08
-mov word  [rsi + VMCB_STATE_CS_ATTRIB], SEG_ATTR_64BIT_CS
-mov dword [rsi + VMCB_STATE_CS_LIMIT], 0xFFFFFFFF
-mov word  [rsi + VMCB_STATE_DS_SEL], 0x10
-mov word  [rsi + VMCB_STATE_DS_ATTRIB], SEG_ATTR_64BIT_DS
-mov dword [rsi + VMCB_STATE_DS_LIMIT], 0xFFFFFFFF
-mov word  [rsi + VMCB_STATE_ES_SEL], 0x10
-mov word  [rsi + VMCB_STATE_ES_ATTRIB], SEG_ATTR_64BIT_DS
-mov dword [rsi + VMCB_STATE_ES_LIMIT], 0xFFFFFFFF
-mov word  [rsi + VMCB_STATE_SS_SEL], 0x10
-mov word  [rsi + VMCB_STATE_SS_ATTRIB], SEG_ATTR_64BIT_DS
-mov dword [rsi + VMCB_STATE_SS_LIMIT], 0xFFFFFFFF
-mov word  [rsi + VMCB_STATE_FS_SEL], 0x10
-mov word  [rsi + VMCB_STATE_FS_ATTRIB], SEG_ATTR_64BIT_DS
-mov dword [rsi + VMCB_STATE_FS_LIMIT], 0xFFFFFFFF
-mov word  [rsi + VMCB_STATE_GS_SEL], 0x10
-mov word  [rsi + VMCB_STATE_GS_ATTRIB], SEG_ATTR_64BIT_DS
-mov dword [rsi + VMCB_STATE_GS_LIMIT], 0xFFFFFFFF
-mov word  [rsi + VMCB_STATE_TR_SEL], 0x18
-mov word  [rsi + VMCB_STATE_TR_ATTRIB], (SEG_ATTR_TYPE_TSS_AVAIL | SEG_ATTR_P)
-mov dword [rsi + VMCB_STATE_TR_LIMIT], 0x67
-
-; 5. Guest Registers, Paging & Descriptor Tables (Bases already 0 from rep stosq)
-mov qword [rsi + VMCB_STATE_EFER], GUEST_64BIT_EFER
-mov qword [rsi + VMCB_STATE_CR0], (CR0_PE | CR0_ET | CR0_WP | CR0_PG)
-mov qword [rsi + VMCB_STATE_CR4], (CR4_PAE | CR4_PGE | CR4_OSFXSR | CR4_OSXMMEXCPT)
-mov qword [rsi + VMCB_STATE_CR3], MEM_HOST_PML4
-mov qword [rsi + VMCB_STATE_DR7], 0x400
-mov qword [rsi + VMCB_STATE_DR6], 0xFFFF0FF0
-mov qword [rsi + VMCB_STATE_RFLAGS], RFLAGS_RESERVED_1
-mov qword [rsi + VMCB_STATE_RIP], MEM_GUEST_CODE
-mov qword [rsi + VMCB_STATE_RSP], (MEM_GUEST_DATA + 0xF000)
-mov ecx, MSR_PAT
-rdmsr
-mov [rsi + VMCB_STATE_G_PAT], eax
-mov [rsi + VMCB_STATE_G_PAT + 4], edx
-mov word  [rsi + VMCB_STATE_GDTR_LIMIT], 0x27
-mov qword [rsi + VMCB_STATE_GDTR_BASE], (MEM_GUEST_DATA + 0x1000)
-mov word  [rsi + VMCB_STATE_IDTR_LIMIT], 0xFFF
-mov qword [rsi + VMCB_STATE_IDTR_BASE], (MEM_GUEST_DATA + 0x2000)
+    ; 5.5 Write VM_HSAVE_PA MSR (0xC0010117) -> Mandatory before VMRUN
+    mov ecx, 0xC0010117
+    lea rax, [rbx + OFF_HSAVE]
+    mov rdx, rax
+    shr rdx, 32
+    wrmsr
 
 ; 6. VMEXIT Dispatch (Direct CMPs only - Zero Indirect JMP)
 vmexit_dispatch_block:
-mov rax, [rsi + VMCB_CTRL_EXITCODE]
-cmp rax, VMEXIT_CR0_WRITE
-je .decode_cr_write
-cmp rax, VMEXIT_CR3_WRITE
-je .decode_cr_write
-cmp rax, VMEXIT_CR4_WRITE
-je .decode_cr_write
-cmp rax, VMEXIT_VMMCALL
-je .dispatch_hypercall
-cmp rax, VMEXIT_CPUID
-je .handle_cpuid_exit
-cmp rax, VMEXIT_NPF
-je .handle_npf_exit
-jmp .hermetic_halt                              ; Catches INVALID, BUSY, MSR, IOIO, HLT, etc.
-.decode_cr_write:
-mov rdx, [rsi + VMCB_CTRL_EXITINFO1]
-test rdx, CR_EXIT_MOV_CR
-jz .hermetic_halt
-and rdx, CR_EXIT_GPR_MASK
-jmp .hermetic_halt
-.dispatch_hypercall:
-mov rax, [rsi + VMCB_STATE_RAX]
-cmp rax, HCALL_PING
-je .hcall_ping_ok
-cmp rax, HCALL_GET_INFO
-je .hcall_get_info
-jmp .hermetic_halt                              ; Includes HCALL_UNLOAD & unknown calls
-.hcall_ping_ok:
-mov qword [rsi + VMCB_STATE_RAX], 0x48564F4B    ; 'HVOK'
-jmp .advance_nrip
-.hcall_get_info:
-mov rax, [rsi + VMCB_CTRL_NP_ENABLE]
-mov [rsi + VMCB_STATE_RAX], rax
-jmp .advance_nrip
-.handle_cpuid_exit:
-mov eax, [rsi + VMCB_STATE_RAX]
-mov ecx, [rbx + OFF_HV_FREE + CTX_RCX]
-cpuid
-mov [rsi + VMCB_STATE_RAX], rax
-mov [rbx + OFF_HV_FREE + CTX_RBX], rbx
-mov [rbx + OFF_HV_FREE + CTX_RCX], rcx
-mov [rbx + OFF_HV_FREE + CTX_RDX], rdx
-mov rbx, HV_REGION_BASE                         ; Restore anchor clobbered by CPUID
-jmp .advance_nrip
-.handle_npf_exit:
-mov rdx, [rsi + VMCB_CTRL_EXITINFO2]            ; Faulting gPA
-jmp .hermetic_halt
-.advance_nrip:
-mov rax, [rsi + VMCB_CTRL_NRIP]
-mov [rsi + VMCB_STATE_RIP], rax
+    mov rax, [rsi + VMCB_CTRL_EXITCODE]
+    cmp rax, VMEXIT_CR0_WRITE
+    je .decode_cr_write
+    cmp rax, VMEXIT_CR3_WRITE
+    je .decode_cr_write
+    cmp rax, VMEXIT_CR4_WRITE
+    je .decode_cr_write
+    cmp rax, VMEXIT_VMMCALL
+    je .dispatch_hypercall
+    cmp rax, VMEXIT_CPUID
+    je .handle_cpuid_exit
+    cmp rax, VMEXIT_NPF
+    je .handle_npf_exit
+    jmp .hermetic_halt                          ; Catches INVALID, BUSY, MSR, IOIO, HLT, etc.
 
-; NOTE: Should jump back to VMRUN loop here once VMRUN block is wired in
+.decode_cr_write:
+    mov rdx, [rsi + VMCB_CTRL_EXITINFO1]
+    bt rdx, 63                                  ; Check Bit 63: Was it caused by MOV CRx?
+    jnc .hermetic_halt                          ; Block LMSW / CLTS attempts
+    and rdx, CR_EXIT_GPR_MASK
+    jmp .hermetic_halt
+
+.dispatch_hypercall:
+    mov rax, [rsi + VMCB_STATE_RAX]
+    cmp rax, HCALL_PING
+    je .hcall_ping_ok
+    cmp rax, HCALL_GET_INFO
+    je .hcall_get_info
+    jmp .hermetic_halt                          ; Includes HCALL_UNLOAD & unknown calls
+
+.hcall_ping_ok:
+    mov qword [rsi + VMCB_STATE_RAX], 0x48564F4B ; 'HVOK'
+    jmp .advance_nrip
+
+.hcall_get_info:
+    mov rax, [rsi + VMCB_CTRL_NP_ENABLE]
+    mov [rsi + VMCB_STATE_RAX], rax
+    jmp .advance_nrip
+
+.handle_cpuid_exit:
+    mov eax, [rsi + VMCB_STATE_RAX]
+    mov ecx, [rbx + OFF_HV_FREE + CTX_RCX]
+    cpuid
+    mov [rsi + VMCB_STATE_RAX], rax
+    mov [rbx + OFF_HV_FREE + CTX_RBX], rbx
+    mov [rbx + OFF_HV_FREE + CTX_RCX], rcx
+    mov [rbx + OFF_HV_FREE + CTX_RDX], rdx
+    mov rbx, HV_REGION_BASE                     ; Restore anchor clobbered by CPUID
+    jmp .advance_nrip
+
+.handle_npf_exit:
+    mov rdx, [rsi + VMCB_CTRL_EXITINFO2]        ; Faulting gPA
+    jmp .hermetic_halt
+
+.advance_nrip:
 .hermetic_halt:
 
 
@@ -994,13 +1007,7 @@ NPF_ERR_FINAL_TRANSLATION       equ (1 << 33)   ; 1 = Fault on final GPA -> HPA 
 ; Hermetic 1GB Nested Page Tables (NPT) Builder - AMD SVM (Ryzen 5 3400G)
 ; Rules: Zero RET, Zero Indirect JMP, Zero Stack Usage (RSP untouched)
 ; ============================================================================
-MEM_NPT_PML4                    equ 0x20000     ; Level 4: nPML4 (512GB per entry)
-MEM_NPT_PDPT                    equ 0x21000     ; Level 3: nPDPT (1GB per entry)
-MEM_NPT_PD                      equ 0x22000     ; Level 2: nPD   (2MB per entry)
-MEM_NPT_PT                      equ 0x23000     ; Level 1: nPT   (4KB per entry - first 2MB)
-NPT_TABLES_TOTAL_SIZE           equ 0x4000      ; 16KB total (4 pages * 4KB)
-NPT_HV_GUARD_START_PAGE         equ 0x04        ; 0x04000 (Start of HV_REGION_BASE)
-NPT_HV_GUARD_END_PAGE           equ 0x30        ; 0x30000 (Start of MEM_GUEST_CODE)
+NPT_TABLES_TOTAL_SIZE           equ 0x6000      ; 16KB total (4 pages * 4KB)
 NPT_2MB_PAGE_SIZE               equ 0x200000    ; 2MB step for PDE Huge Pages
 
 ; ----------------------------------------------------------------------------
@@ -1052,110 +1059,92 @@ EXCP_VE                         equ 20          ; #VE - Virtualization Exception
 
 
 ; ============================================================================
-; Hermetic 3GB Nested Page Tables (NPT) Builder - AMD SVM (QEMU -m 3G)
-; Rules: Zero RET, Zero Indirect JMP, Zero Stack Usage (RSP untouched)
+; Fixed 3GB Nested Page Tables (NPT) Builder (24KB: 0x20000 - 0x25FFF)
 ; ============================================================================
-; --- Additional NPT Page Directory Offsets inside NPT_REGION_BASE (0x20000) ---
-OFF_NPT_PD_1                    equ 0x00004000  ; +16KB (4KB: 0x24000 - 0x24FFF -> Covers 1GB - 2GB)
-OFF_NPT_PD_2                    equ 0x00005000  ; +20KB (4KB: 0x25000 - 0x25FFF -> Covers 2GB - 3GB)
-NPT_TABLES_TOTAL_SIZE           equ 0x00006000  ; 24KB total (6 tables * 4KB: 0x20000 - 0x25FFF)
+OFF_NPT_PD_1                    equ 0x00004000  ; +16KB (0x24000 - 0x24FFF -> 1GB - 2GB)
+OFF_NPT_PD_2                    equ 0x00005000  ; +20KB (0x25000 - 0x25FFF -> 2GB - 3GB)
 
 hypervisor_init_npt:
-; Anchor NPT_REGION_BASE (0x20000) in RBX
-mov rbx, NPT_REGION_BASE
+    mov rbx, NPT_REGION_BASE
 
-; ------------------------------------------------------------------------
-; 1. Zero out all 6 NPT Page Tables (24KB: 0x20000 - 0x25FFF)
-; ------------------------------------------------------------------------
-lea rdi, [rbx + OFF_NPT_PML4]
-xor eax, eax
-mov ecx, (NPT_TABLES_TOTAL_SIZE / 8)
-rep stosq
+    ; 1. Zero out all 6 NPT Page Tables (24KB: 0x20000 - 0x25FFF)
+    lea rdi, [rbx + OFF_NPT_PML4]
+    xor eax, eax
+    mov ecx, (NPT_TABLES_TOTAL_SIZE / 8)
+    rep stosq
 
-; ------------------------------------------------------------------------
-; 2. Link nPML4[0] -> nPDPT
-; ------------------------------------------------------------------------
-lea rax, [rbx + OFF_NPT_PDPT + NPT_RWX]
-mov [rbx + OFF_NPT_PML4], rax
+    ; 2. Link nPML4[0] -> nPDPT
+    lea rax, [rbx + OFF_NPT_PDPT + NPT_RWX]
+    mov [rbx + OFF_NPT_PML4], rax
 
-; ------------------------------------------------------------------------
-; 3. Link nPDPT[0..2] -> nPD_0 (0-1GB), nPD_1 (1-2GB), nPD_2 (2-3GB)
-; ------------------------------------------------------------------------
-lea rax, [rbx + OFF_NPT_PD + NPT_RWX]
-mov [rbx + OFF_NPT_PDPT + 0], rax               ; nPDPT[0] -> 0GB - 1GB
-lea rax, [rbx + OFF_NPT_PD_1 + NPT_RWX]
-mov [rbx + OFF_NPT_PDPT + 8], rax               ; nPDPT[1] -> 1GB - 2GB
-lea rax, [rbx + OFF_NPT_PD_2 + NPT_RWX]
-mov [rbx + OFF_NPT_PDPT + 16], rax              ; nPDPT[2] -> 2GB - 3GB
+    ; 3. Link nPDPT[0..2] -> nPD_0 (0-1GB), nPD_1 (1-2GB), nPD_2 (2-3GB)
+    lea rax, [rbx + OFF_NPT_PD + NPT_RWX]
+    mov [rbx + OFF_NPT_PDPT + 0], rax
+    lea rax, [rbx + OFF_NPT_PD_1 + NPT_RWX]
+    mov [rbx + OFF_NPT_PDPT + 8], rax
+    lea rax, [rbx + OFF_NPT_PD_2 + NPT_RWX]
+    mov [rbx + OFF_NPT_PDPT + 16], rax
 
-; ------------------------------------------------------------------------
-; 4. Link nPD_0[0] -> nPT (4KB granularity for first 2MB)
-; ------------------------------------------------------------------------
-lea rax, [rbx + OFF_NPT_PT + NPT_RWX]
-mov [rbx + OFF_NPT_PD], rax
+    ; 4. Link nPD_0[0] -> nPT (4KB granularity for first 2MB)
+    lea rax, [rbx + OFF_NPT_PT + NPT_RWX]
+    mov [rbx + OFF_NPT_PD], rax
 
-; ------------------------------------------------------------------------
-; 5. Populate nPD_0[1..511] -> 2MB Huge Pages (Covers 2MB up to 1GB)
-; ------------------------------------------------------------------------
-lea rdi, [rbx + OFF_NPT_PD + 8]                 ; Start at nPD_0[1]
-mov ecx, 1                                      ; Entry index 1..511
-mov rdx, SIZE_2MB                               ; Start PA = 0x00200000 (2MB)
+    ; 5. Populate nPD_0[1..511] -> 2MB Huge Pages (2MB to 1GB)
+    lea rdi, [rbx + OFF_NPT_PD + 8]
+    mov ecx, 1
+    mov rdx, SIZE_2MB
 .map_gb0_2mb_loop:
-cmp ecx, 512
-jge .map_gb1_gb2_setup
-mov rax, rdx
-or rax, (NPT_RWX | NPT_PAGE_SIZE)
-mov [rdi], rax
-add rdi, 8
-add rdx, SIZE_2MB
-inc ecx
-jmp .map_gb0_2mb_loop
+    cmp ecx, 512
+    jge .map_gb1_gb2_setup
+    mov rax, rdx
+    or rax, (NPT_RWX | NPT_PAGE_SIZE)
+    mov [rdi], rax
+    add rdi, 8
+    add rdx, SIZE_2MB
+    inc ecx
+    jmp .map_gb0_2mb_loop
 
-; ------------------------------------------------------------------------
-; 6. Populate nPD_1 & nPD_2 [0..1023] -> 2MB Huge Pages (Covers 1GB to 3GB)
-;    Both tables are contiguous at 0x24000 - 0x25FFF (1024 entries total)
-; ------------------------------------------------------------------------
+    ; 6. Populate nPD_1 & nPD_2 [0..1023] -> 2MB Huge Pages (1GB to 3GB)
 .map_gb1_gb2_setup:
-lea rdi, [rbx + OFF_NPT_PD_1]                   ; Start at nPD_1 (0x24000)
-xor ecx, ecx                                    ; Counter 0..1023
-mov rdx, SIZE_1GB                               ; Start PA = 0x40000000 (1GB)
+    lea rdi, [rbx + OFF_NPT_PD_1]
+    xor ecx, ecx
+    mov rdx, SIZE_1GB
 .map_gb1_gb2_loop:
-cmp ecx, 1024
-jge .build_first_2mb_pt
-mov rax, rdx
-or rax, (NPT_RWX | NPT_PAGE_SIZE)
-mov [rdi], rax
-add rdi, 8
-add rdx, SIZE_2MB
-inc ecx
-jmp .map_gb1_gb2_loop
+    cmp ecx, 1024
+    jge .build_first_2mb_pt
+    mov rax, rdx
+    or rax, (NPT_RWX | NPT_PAGE_SIZE)
+    mov [rdi], rax
+    add rdi, 8
+    add rdx, SIZE_2MB
+    inc ecx
+    jmp .map_gb1_gb2_loop
 
-; ------------------------------------------------------------------------
-; 7. Populate nPT[0..511] -> 4KB Pages (First 2MB with HV Isolation)
-; ------------------------------------------------------------------------
+    ; 7. Populate nPT[0..511] -> 4KB Pages (First 2MB with HV Isolation)
 .build_first_2mb_pt:
-lea rdi, [rbx + OFF_NPT_PT]                     ; Pointer to nPT (0x23000)
-xor ecx, ecx                                    ; Page index 0..511
-xor edx, edx                                    ; Current PA = 0x00000
+    lea rdi, [rbx + OFF_NPT_PT]
+    xor ecx, ecx
+    xor edx, edx
 .map_4kb_loop:
-cmp ecx, 512
-jge .npt_build_done
-
-; Isolate Hypervisor & NPT Regions (0x04000 - 0x2FFFF)
-cmp ecx, NPT_HV_GUARD_START_PAGE
-jl .map_page_rwx                                ; 0x00000 - 0x03FFF -> Allow
-cmp ecx, NPT_HV_GUARD_END_PAGE
-jl .skip_protected_page                         ; 0x04000 - 0x2FFFF -> Leave 0 (BLOCKED!)
+    cmp ecx, 512
+    jge .npt_build_done
+    cmp ecx, NPT_HV_GUARD_START_PAGE
+    jl .map_page_rwx
+    cmp ecx, NPT_HV_GUARD_END_PAGE
+    jl .skip_protected_page
 .map_page_rwx:
-mov rax, rdx
-or rax, NPT_RWX
-mov [rdi], rax
+    mov rax, rdx
+    or rax, NPT_RWX
+    mov [rdi], rax
 .skip_protected_page:
-add rdi, 8
-add rdx, SIZE_4KB
-inc ecx
-jmp .map_4kb_loop
+    add rdi, 8
+    add rdx, SIZE_4KB
+    inc ecx
+    jmp .map_4kb_loop
+
 .npt_build_done:
+    ; Restore RSI = MEM_VMCB (0x8000) before falling through to VMCB Setup!
+    mov rsi, MEM_VMCB
 
 
 
@@ -1165,8 +1154,62 @@ jmp .map_4kb_loop
 
 
 
-mov rax, HV_REGION_BASE                  
-vmrun
+; ============================================================================
+; VMRUN Execution Loop & Guest Test Payload (Zero Stack, Zero RET)
+; ============================================================================
+hypervisor_enter_guest_loop:
+    ; 1. Write tiny Guest Test Code at MEM_GUEST_CODE (0x30000):
+    ;    mov eax, HCALL_PING (0x1000) -> vmmcall -> hlt
+    mov rdi, MEM_GUEST_CODE
+    mov dword [rdi + 0], 0x001000B8     ; mov eax, 0x1000 (HCALL_PING)
+    mov dword [rdi + 4], 0xD9010F90     ; nop; vmmcall (0F 01 D9)
+    mov byte  [rdi + 8], 0xF4           ; hlt
+
+    ; 2. Restore Guest GPRs from CTX (MEM_HV_FREE = 0x0F000)
+    mov rbx, HV_REGION_BASE
+    mov r15, [rbx + OFF_HV_FREE + CTX_R15]
+    mov r14, [rbx + OFF_HV_FREE + CTX_R14]
+    mov r13, [rbx + OFF_HV_FREE + CTX_R13]
+    mov r12, [rbx + OFF_HV_FREE + CTX_R12]
+    mov r11, [rbx + OFF_HV_FREE + CTX_R11]
+    mov r10, [rbx + OFF_HV_FREE + CTX_R10]
+    mov r9,  [rbx + OFF_HV_FREE + CTX_R9]
+    mov r8,  [rbx + OFF_HV_FREE + CTX_R8]
+    mov rbp, [rbx + OFF_HV_FREE + CTX_RBP]
+    mov rdi, [rbx + OFF_HV_FREE + CTX_RDI]
+    mov rsi, [rbx + OFF_HV_FREE + CTX_RSI]
+    mov rdx, [rbx + OFF_HV_FREE + CTX_RDX]
+    mov rcx, [rbx + OFF_HV_FREE + CTX_RCX]
+    mov rbx, [rbx + OFF_HV_FREE + CTX_RBX]
+
+    ; 3. Load VMCB Physical Address (0x08000) into RAX & Execute VMRUN!
+    mov rax, MEM_VMCB
+    vmload
+    vmrun
+    vmsave
+
+    ; 4. Immediately after #VMEXIT: Save Guest GPRs back to CTX (0x0F000)
+    ;    Use RAX temporarily as base since Guest RAX is already saved in VMCB!
+    mov rax, MEM_HV_FREE
+    mov [rax + CTX_RBX], rbx
+    mov [rax + CTX_RCX], rcx
+    mov [rax + CTX_RDX], rdx
+    mov [rax + CTX_RSI], rsi
+    mov [rax + CTX_RDI], rdi
+    mov [rax + CTX_RBP], rbp
+    mov [rax + CTX_R8],  r8
+    mov [rax + CTX_R9],  r9
+    mov [rax + CTX_R10], r10
+    mov [rax + CTX_R11], r11
+    mov [rax + CTX_R12], r12
+    mov [rax + CTX_R13], r13
+    mov [rax + CTX_R14], r14
+    mov [rax + CTX_R15], r15
+
+    ; Re-anchor RBX (HV_REGION_BASE) & RSI (MEM_VMCB) for vmexit_dispatch_block
+    mov rbx, HV_REGION_BASE
+    lea rsi, [rbx + OFF_VMCB]
+    jmp vmexit_dispatch_block
 
 
 ;                                 Handler
